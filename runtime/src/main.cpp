@@ -57,6 +57,7 @@
 #include <unistd.h>
 #endif
 
+#include "guest_hook_api.h"
 #include "abi_bridge.h"
 #include "audio_backend.h"
 #include "boot_race.h"
@@ -1391,6 +1392,7 @@ int RuntimeMain(int argc, char** argv) {
         }
         SystemBridge::Initialize();
         TranslatedFunctionRegistry::Finalize();
+        GuestHooks::InstallTraceHooksFromEnv();
 
         // Initialize Aurora (graphics backend)
         // We use auto backend (or specific if needed) and set a default window size.

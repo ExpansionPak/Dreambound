@@ -2,6 +2,7 @@
 
 #include "guest_abi/cpu_context.h"
 #include "guest_abi/exec_guard.h"
+#include "guest_abi/guest_hooks.h"
 #include "guest_abi/guest_region.h"
 #include "isa/ppc_isa_config.h"
 #include "isa/ppc_isa_cr.h"
@@ -515,6 +516,10 @@ inline const TranslatedFunctionInfo* ResolveDirectCpuTargetInfoCached() {
 // 1 = negative, 2 = positive, and a verdict computed pre-publication is never stored.
 template <uint32_t Target>
 inline bool IsBaseTranslatedCpuTargetActive() {
+    // hooked = ctx path
+    if (GuestHooks::IsHooked(Target)) [[unlikely]] {
+        return false;
+    }
     static std::atomic<uint8_t> cachedVerdict{0};
     constexpr uint8_t kNegativeVerdict = 1;
     constexpr uint8_t kPositiveVerdict = 2;
@@ -536,6 +541,10 @@ template <uint32_t Target>
 inline void InvokeDirectCpu(CpuContext* ctx) {
     static_assert(Target != 0, "InvokeDirectCpu cannot target address 0");
     CpuContext* cpu = ctx ? ctx : &GetPersistentCpuContext();
+    if (GuestHooks::IsHooked(Target)) [[unlikely]] {
+        GuestHooks::DispatchHooked(Target, cpu);
+        return;
+    }
     ApplyRuntimeCallOptions(Target, cpu);
     if constexpr (KnownNativeCpuCall<Target>::kAvailable) {
         const auto invokeKnownNative = [&]() {
@@ -583,6 +592,17 @@ inline void InvokeDirectCpu(CpuContext* ctx) {
     ReportMissingCpuTarget(Target, cpu);
 }
 
+// MKW_STATIC_TRANSLATED_CALL body
+template <uint32_t Target, void (*Entry)(CpuContext*)>
+MKW_PPC_FORCE_INLINE void InvokeStaticTranslatedCpu(CpuContext* ctx) {
+    if (GuestHooks::IsHooked(Target)) [[unlikely]] {
+        GuestHooks::DispatchHooked(Target, ctx);
+        return;
+    }
+    ApplyRuntimeCallOptions(Target, ctx);
+    Entry(ctx);
+}
+
 // Cold tail of InvokeIndirectJump: a bctr target that is not a registered function.
 [[noreturn]] MKW_PPC_NO_INLINE MKW_PPC_COLD void ReportMissingIndirectJumpTarget(uint32_t target, CpuContext* cpu);
 
@@ -626,6 +646,10 @@ inline void InvokeIndirectJump(uint32_t target, CpuContext* ctx) {
     // This is essential for tail calls via bctr where the 'this' pointer (r3)
     // must be passed correctly to the target function.
     CpuContext* cpu = ctx ? ctx : &GetPersistentCpuContext();
+    if (GuestHooks::IsHooked(target)) [[unlikely]] {
+        GuestHooks::DispatchHooked(target, cpu);
+        return;
+    }
     if (TryDispatchUnguardedRawCpuTarget(target, cpu)) {
         return;
     }
@@ -648,6 +672,10 @@ MKW_PPC_NO_INLINE inline void InvokeIndirectCpuSlow(uint32_t target, CpuContext*
 
 inline void InvokeIndirectCpu(uint32_t target, CpuContext* ctx) {
     CpuContext* cpu = ctx ? ctx : &GetPersistentCpuContext();
+    if (GuestHooks::IsHooked(target)) [[unlikely]] {
+        GuestHooks::DispatchHooked(target, cpu);
+        return;
+    }
     if (TryDispatchUnguardedRawCpuTarget(target, cpu)) {
         return;
     }
