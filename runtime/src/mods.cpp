@@ -4,11 +4,14 @@
 #include "guest_abi/guest_region.h"
 #include "guest_abi/memory.h"
 #include "guest_hook_api.h"
+#include "hle/riivolution_contract.h"
+#include "nand_path.h"
 #include "recomp_mod_loader.h"
 #include "runtime_config.h"
 #include "runtime_log.h"
 #include "wc_mod_api.h"
 
+#include <SDL3/SDL_messagebox.h>
 #include <toml.hpp>
 
 #include <algorithm>
@@ -16,6 +19,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -218,6 +223,54 @@ void LoadCode(const Mod& mod) {
     }
 }
 
+// xmls under root/riivolution with active <memory> patches
+std::vector<std::string> CodePatchXmls(const fs::path& root, const std::string& game) {
+    std::vector<std::string> out;
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(root / "riivolution", ec)) {
+        if (!entry.is_regular_file(ec) || entry.path().extension() != ".xml") {
+            continue;
+        }
+        std::ifstream in(entry.path(), std::ios::binary);
+        std::stringstream text;
+        text << in.rdbuf();
+        const auto disc = RiivolutionContract::ParseString(text.str());
+        if (!disc || !disc->IsValidForGame(game, std::nullopt, std::nullopt)) {
+            continue;
+        }
+        const auto patches = disc->GeneratePatches(game);
+        if (std::any_of(patches.begin(), patches.end(), [](const auto& p) { return !p.memoryPatches.empty(); })) {
+            out.push_back(RuntimeConfigFile::PathToUtf8(entry.path().filename()));
+        }
+    }
+    return out;
+}
+
+// logs and returns true on active <memory> patches
+bool HasCodePatches(const std::string& who, const fs::path& root, const std::string& game) {
+    const auto xmls = CodePatchXmls(root, game);
+    if (xmls.empty()) {
+        return false;
+    }
+    std::string line = who + ":";
+    for (const auto& xml : xmls) {
+        line += " " + xml;
+    }
+    RT_LOGF(RT_TAG_MOD, "%s patches game code, riivolution code patches don't run\n", line.c_str());
+    return true;
+}
+
+[[noreturn]] void RefuseCodeMods(const std::vector<std::string>& names) {
+    std::string text = "One or more of your mods contain a code mod, it will not run! Talk to the mod author and ask "
+                       "them to port it to Dreambound\n\nAffected mods:";
+    for (const auto& name : names) {
+        text += "\n" + name;
+    }
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "", text.c_str(), nullptr);
+    std::fflush(nullptr);
+    std::_Exit(EXIT_FAILURE);
+}
+
 // enabled, right game, deps met, no conflicts, load order
 std::vector<Mod> ActiveMods(const fs::path& dir, const std::string& game) {
     const fs::path listPath = dir / "modlist.toml";
@@ -292,6 +345,25 @@ std::vector<Mod> ActiveMods(const fs::path& dir, const std::string& game) {
 void LoadEnabled() {
     const std::string game = CurrentGameId();
     const auto active = ActiveMods(RuntimeConfigFile::ApplicationDataDirectory() / "mods", game);
+
+    // riivolution code patches can't run, mods with [code] are exempt
+    if (!game.empty()) {
+        std::vector<std::string> codeMods;
+        for (const auto& root : RuntimeConfigFile::OverlayRoots()) {
+            const fs::path path = RuntimeNandPath::ResolveConfiguredPath(root);
+            if (HasCodePatches(root, path, game)) {
+                codeMods.push_back(RuntimeConfigFile::PathToUtf8(path.filename()));
+            }
+        }
+        for (const Mod& mod : active) {
+            if (mod.code.empty() && HasCodePatches(mod.id, mod.root / "files", game)) {
+                codeMods.push_back(mod.version.empty() ? mod.name : mod.name + " " + mod.version);
+            }
+        }
+        if (!codeMods.empty()) {
+            RefuseCodeMods(codeMods);
+        }
+    }
 
     // first registered root wins
     std::error_code ec;
