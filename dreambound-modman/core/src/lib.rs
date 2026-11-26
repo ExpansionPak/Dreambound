@@ -1,0 +1,515 @@
+// mods folder model
+
+use anyhow::{Context, Result, anyhow, bail};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+pub const GAME_ID: &str = "SUKE01";
+pub const MOD_API_HEADER: &str = include_str!("../../../runtime/include/wc_mod_api.h");
+
+const LIST_FILE: &str = "modlist.toml";
+const MANIFEST_FILE: &str = "mod.toml";
+const GAME_EXES: &[&str] = &["KirbyRecomp", "KirbyRecomp.exe", "WiiCompiled", "WiiCompiled.exe"];
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Code {
+    pub linux: Option<String>,
+    pub windows: Option<String>,
+    pub macos: Option<String>,
+}
+
+impl Code {
+    fn for_id(id: &str) -> Self {
+        Self {
+            linux: Some(format!("code/{id}.so")),
+            windows: Some(format!("code/{id}.dll")),
+            macos: Some(format!("code/{id}.dylib")),
+        }
+    }
+
+    pub fn for_this_os(&self) -> Option<&str> {
+        if cfg!(windows) {
+            self.windows.as_deref()
+        } else if cfg!(target_os = "macos") {
+            self.macos.as_deref()
+        } else {
+            self.linux.as_deref()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Manifest {
+    pub id: String,
+    pub name: Option<String>,
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub authors: Vec<String>,
+    pub description: Option<String>,
+    pub game: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<String>,
+    pub code: Option<Code>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct ListFile {
+    #[serde(default, rename = "mod")]
+    mods: Vec<ListEntry>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct ListEntry {
+    id: String,
+    enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ModInfo {
+    pub id: String,
+    pub enabled: bool,
+    pub position: usize,
+    pub folder: PathBuf,
+    pub listed: bool,
+    pub manifest: Option<Manifest>,
+    pub has_files: bool,
+    pub has_code: bool,
+    pub problems: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+impl ModInfo {
+    pub fn display_name(&self) -> &str {
+        self.manifest.as_ref().and_then(|m| m.name.as_deref()).unwrap_or(&self.id)
+    }
+
+    pub fn version(&self) -> &str {
+        self.manifest.as_ref().and_then(|m| m.version.as_deref()).unwrap_or("")
+    }
+
+    // ! problems, ~ warnings
+    pub fn mark(&self) -> &'static str {
+        if !self.problems.is_empty() {
+            "!"
+        } else if !self.warnings.is_empty() {
+            "~"
+        } else {
+            ""
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Paths {
+    pub mods_dir: PathBuf,
+    pub game_dir: Option<PathBuf>,
+    pub game_exe: Option<PathBuf>,
+}
+
+// --mods-dir, MODMAN_MODS_DIR, portable game dir, data dir
+pub fn find_paths(mods_dir: Option<PathBuf>, game_dir: Option<PathBuf>) -> Paths {
+    let game_dir = game_dir
+        .or_else(|| std::env::var_os("WIICOMPILED_GAME_DIR").map(PathBuf::from))
+        .or_else(|| std::env::current_dir().ok().filter(|d| looks_like_game_dir(d)))
+        .or_else(|| {
+            std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)).filter(|d| looks_like_game_dir(d))
+        });
+    let game_exe = game_dir.as_ref().and_then(|d| GAME_EXES.iter().map(|e| d.join(e)).find(|p| p.is_file()));
+    let mods_dir = mods_dir
+        .or_else(|| std::env::var_os("MODMAN_MODS_DIR").map(PathBuf::from))
+        .unwrap_or_else(|| match &game_dir {
+            Some(d) if d.join("portable.txt").is_file() => d.join("UserData").join("mods"),
+            _ => data_dir().join("mods"),
+        });
+    let abs = |p: PathBuf| std::path::absolute(&p).unwrap_or(p);
+    Paths { mods_dir: abs(mods_dir), game_dir: game_dir.map(abs), game_exe: game_exe.map(abs) }
+}
+
+// returns pid
+pub fn launch(paths: &Paths) -> Result<u32> {
+    let exe = paths.game_exe.as_ref().ok_or_else(|| anyhow!("no game, use --game-dir"))?;
+    let dir = exe.parent().unwrap_or(Path::new("."));
+    Ok(std::process::Command::new(exe).current_dir(dir).spawn()?.id())
+}
+
+fn looks_like_game_dir(dir: &Path) -> bool {
+    dir.join("portable.txt").is_file() || GAME_EXES.iter().any(|e| dir.join(e).is_file())
+}
+
+fn data_dir() -> PathBuf {
+    if cfg!(windows)
+        && let Some(local) = std::env::var_os("LOCALAPPDATA")
+    {
+        return PathBuf::from(local).join("WiiCompiled");
+    }
+    if cfg!(target_os = "macos")
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return PathBuf::from(home).join("Library/Application Support/WiiCompiled");
+    }
+    match std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        Some(x) => PathBuf::from(x).join("WiiCompiled"),
+        None => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share/WiiCompiled"),
+    }
+}
+
+pub fn read_manifest(folder: &Path) -> Result<Manifest> {
+    let path = folder.join(MANIFEST_FILE);
+    let text = fs::read_to_string(&path).with_context(|| format!("no {}", path.display()))?;
+    let manifest: Manifest = toml::from_str(&text).with_context(|| format!("bad {}", path.display()))?;
+    if manifest.id.trim().is_empty() {
+        bail!("{} has no id", path.display());
+    }
+    Ok(manifest)
+}
+
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+pub struct Mods {
+    pub dir: PathBuf,
+    list: Vec<ListEntry>,
+    // ids in modlist.toml
+    listed: HashSet<String>,
+}
+
+impl Mods {
+    pub fn open(dir: &Path) -> Result<Self> {
+        let path = dir.join(LIST_FILE);
+        let mut list = match fs::read_to_string(&path) {
+            Ok(text) => toml::from_str::<ListFile>(&text).with_context(|| format!("bad {}", path.display()))?.mods,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e).with_context(|| format!("can't read {}", path.display())),
+        };
+        let listed = list.iter().map(|e| e.id.clone()).collect();
+        // unlisted folders go last, disabled
+        for folder in mod_folders(dir) {
+            if !list.iter().any(|e| e.id == folder) {
+                list.push(ListEntry { id: folder, enabled: false });
+            }
+        }
+        Ok(Self { dir: dir.to_path_buf(), list, listed })
+    }
+
+    pub fn save(&self) -> Result<()> {
+        fs::create_dir_all(&self.dir)?;
+        let mods = self.list.iter().filter(|e| self.dir.join(&e.id).is_dir()).cloned().collect();
+        let text = toml::to_string(&ListFile { mods })?;
+        let tmp = self.dir.join(format!("{LIST_FILE}.tmp"));
+        fs::write(&tmp, text)?;
+        fs::rename(&tmp, self.dir.join(LIST_FILE))?;
+        Ok(())
+    }
+
+    pub fn ids(&self) -> Vec<String> {
+        self.list.iter().map(|e| e.id.clone()).collect()
+    }
+
+    // 0-based
+    pub fn position(&self, id: &str) -> Result<usize> {
+        self.list.iter().position(|e| e.id == id).ok_or_else(|| anyhow!("no mod {id}"))
+    }
+
+    pub fn set_enabled(&mut self, id: &str, enabled: bool) -> Result<()> {
+        let i = self.position(id)?;
+        self.list[i].enabled = enabled;
+        Ok(())
+    }
+
+    // 0-based, clamped
+    pub fn move_to(&mut self, id: &str, position: usize) -> Result<()> {
+        let entry = self.list.remove(self.position(id)?);
+        self.list.insert(position.min(self.list.len()), entry);
+        Ok(())
+    }
+
+    pub fn remove(&mut self, id: &str) -> Result<()> {
+        let i = self.position(id)?;
+        let folder = self.dir.join(id);
+        if folder.is_dir() {
+            fs::remove_dir_all(&folder).with_context(|| format!("can't delete {}", folder.display()))?;
+        }
+        self.list.remove(i);
+        Ok(())
+    }
+
+    // dir or zip, mod.toml at top or one level down
+    pub fn install(&mut self, source: &Path, enable: bool, replace: bool) -> Result<String> {
+        let staging = self.dir.join(".installing");
+        let _ = fs::remove_dir_all(&staging);
+        fs::create_dir_all(&staging)?;
+        let result = self.install_staged(source, &staging, enable, replace);
+        let _ = fs::remove_dir_all(&staging);
+        result
+    }
+
+    fn install_staged(&mut self, source: &Path, staging: &Path, enable: bool, replace: bool) -> Result<String> {
+        if source.is_dir() {
+            copy_dir(source, staging)?;
+        } else if source.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
+            extract_zip(source, staging)?;
+        } else {
+            bail!("{} is not a folder or .zip", source.display());
+        }
+        let root = find_manifest_root(staging).ok_or_else(|| anyhow!("no mod.toml in {}", source.display()))?;
+        let manifest = read_manifest(&root)?;
+        if !valid_id(&manifest.id) {
+            bail!("bad id {:?}", manifest.id);
+        }
+        let target = self.dir.join(&manifest.id);
+        if target.exists() {
+            if !replace {
+                bail!("{} already installed", manifest.id);
+            }
+            fs::remove_dir_all(&target)?;
+        }
+        fs::rename(&root, &target)?;
+        self.add(&manifest.id, enable);
+        Ok(manifest.id)
+    }
+
+    pub fn create(&mut self, id: &str, name: Option<&str>, with_code: bool) -> Result<PathBuf> {
+        if !valid_id(id) {
+            bail!("bad id {id:?}");
+        }
+        let folder = self.dir.join(id);
+        if folder.exists() {
+            bail!("{} exists", folder.display());
+        }
+        fs::create_dir_all(folder.join("files"))?;
+        let manifest = Manifest {
+            id: id.to_string(),
+            name: Some(name.unwrap_or(id).to_string()),
+            version: Some("0.1.0".into()),
+            game: Some(GAME_ID.into()),
+            code: with_code.then(|| Code::for_id(id)),
+            ..Default::default()
+        };
+        fs::write(folder.join(MANIFEST_FILE), toml::to_string(&manifest)?)?;
+        if with_code {
+            let code = folder.join("code");
+            fs::create_dir_all(&code)?;
+            fs::write(code.join("wc_mod_api.h"), MOD_API_HEADER)?;
+            fs::write(code.join(format!("{id}.c")), code_template(id))?;
+            let build = code.join("build.sh");
+            fs::write(&build, format!("#!/bin/sh\ncd \"$(dirname \"$0\")\" && cc -shared -fPIC -O2 -o {id}.so {id}.c\n"))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&build, fs::Permissions::from_mode(0o755))?;
+            }
+        }
+        self.add(id, false);
+        Ok(folder)
+    }
+
+    // keeps an existing entry, enable only turns it on
+    fn add(&mut self, id: &str, enable: bool) {
+        match self.list.iter_mut().find(|e| e.id == id) {
+            Some(e) => e.enabled |= enable,
+            None => self.list.push(ListEntry { id: id.to_string(), enabled: enable }),
+        }
+    }
+
+    pub fn infos(&self) -> Vec<ModInfo> {
+        let mut infos: Vec<ModInfo> = self.list.iter().enumerate().map(|(i, e)| self.load_info(i, e)).collect();
+        check(&mut infos);
+        infos
+    }
+
+    fn load_info(&self, position: usize, entry: &ListEntry) -> ModInfo {
+        let folder = self.dir.join(&entry.id);
+        let mut problems = Vec::new();
+        let manifest = if !folder.is_dir() {
+            problems.push("folder missing".into());
+            None
+        } else {
+            read_manifest(&folder).map_err(|e| problems.push(format!("{e:#}"))).ok()
+        };
+        ModInfo {
+            id: entry.id.clone(),
+            enabled: entry.enabled,
+            position,
+            listed: self.listed.contains(&entry.id),
+            has_files: folder.join("files").is_dir(),
+            has_code: manifest.as_ref().and_then(|m| m.code.as_ref()).and_then(Code::for_this_os).is_some(),
+            folder,
+            manifest,
+            problems,
+            warnings: Vec::new(),
+        }
+    }
+
+    pub fn info(&self, id: &str) -> Result<ModInfo> {
+        self.infos().into_iter().find(|m| m.id == id).ok_or_else(|| anyhow!("no mod {id}"))
+    }
+}
+
+fn check(infos: &mut [ModInfo]) {
+    let enabled: BTreeMap<String, usize> =
+        infos.iter().filter(|m| m.enabled).map(|m| (m.id.clone(), m.position)).collect();
+    // disc path -> mod that replaced it last
+    let mut owners: BTreeMap<String, String> = BTreeMap::new();
+    for info in infos.iter_mut() {
+        if !info.listed {
+            info.warnings.push("not in modlist".into());
+        }
+        let Some(m) = info.manifest.as_ref() else { continue };
+        if m.id != info.id {
+            info.problems.push(format!("id is {}", m.id));
+        }
+        if let Some(game) = m.game.as_ref().filter(|g| *g != GAME_ID) {
+            info.problems.push(format!("game is {game}"));
+        }
+        if let Some(path) = m.code.as_ref().and_then(Code::for_this_os).filter(|p| !info.folder.join(p).is_file()) {
+            info.problems.push(format!("missing {path}"));
+        }
+        if !info.has_code && has_riivolution_code(&info.folder.join("files")) {
+            info.problems.push("riivolution code patches, needs a code mod".into());
+        }
+        if !info.enabled {
+            continue;
+        }
+        for dep in &m.depends {
+            match enabled.get(dep) {
+                None => info.problems.push(format!("needs {dep}")),
+                Some(&p) if p > info.position => info.warnings.push(format!("loads before {dep}")),
+                _ => {}
+            }
+        }
+        for c in m.conflicts.iter().filter(|c| enabled.contains_key(*c)) {
+            info.problems.push(format!("conflicts with {c}"));
+        }
+        let mut files = Vec::new();
+        walk(&info.folder.join("files"), "", &mut files);
+        for f in files {
+            if let Some(prev) = owners.insert(f.clone(), info.id.clone()) {
+                info.warnings.push(format!("overrides {prev} {f}"));
+            }
+        }
+    }
+}
+
+// any riivolution xml with <memory>, game refuses to boot on these
+fn has_riivolution_code(files: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(files.join("riivolution")) else { return false };
+    entries
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("xml")))
+        .any(|e| fs::read_to_string(e.path()).is_ok_and(|t| t.contains("<memory")))
+}
+
+fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = format!("{prefix}/{}", entry.file_name().to_string_lossy());
+        if entry.path().is_dir() {
+            walk(&entry.path(), &name, out);
+        } else {
+            out.push(name);
+        }
+    }
+}
+
+fn mod_folders(dir: &Path) -> Vec<String> {
+    let mut out: Vec<String> = fs::read_dir(dir)
+        .map(|it| {
+            it.flatten()
+                .filter(|e| e.path().is_dir())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| !n.starts_with('.'))
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort();
+    out
+}
+
+fn find_manifest_root(dir: &Path) -> Option<PathBuf> {
+    if dir.join(MANIFEST_FILE).is_file() {
+        return Some(dir.to_path_buf());
+    }
+    let mut subdirs = fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir());
+    let only = subdirs.next()?;
+    (subdirs.next().is_none() && only.join(MANIFEST_FILE).is_file()).then_some(only)
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+fn extract_zip(zip_path: &Path, to: &Path) -> Result<()> {
+    let mut archive = zip::ZipArchive::new(fs::File::open(zip_path)?)?;
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i)?;
+        let Some(rel) = file.enclosed_name() else { bail!("unsafe path in zip: {}", file.name().unwrap_or_default()) };
+        let target = to.join(rel);
+        if file.is_dir() {
+            fs::create_dir_all(&target)?;
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        std::io::copy(&mut file, &mut fs::File::create(&target)?)?;
+    }
+    Ok(())
+}
+
+// gui auto reload
+pub type Fingerprint = Vec<(String, Option<SystemTime>)>;
+
+pub fn fingerprint(dir: &Path) -> Fingerprint {
+    let stamp = |p: PathBuf| fs::metadata(p).and_then(|m| m.modified()).ok();
+    let list = (LIST_FILE.to_string(), stamp(dir.join(LIST_FILE)));
+    let folders = mod_folders(dir).into_iter().map(|f| {
+        let s = stamp(dir.join(&f).join(MANIFEST_FILE));
+        (f, s)
+    });
+    std::iter::once(list).chain(folders).collect()
+}
+
+fn code_template(id: &str) -> String {
+    format!(
+        r#"#include "wc_mod_api.h"
+
+static const WcModApi* api;
+
+// logs the first hit
+static int on_call(WcCpu* cpu, const WcHookCall* call, void* user) {{
+    (void)cpu;
+    (void)user;
+    static int seen;
+    if (!seen++) api->log("{id}", "hit");
+    return 1;
+}}
+
+WC_MOD_EXPORT int wc_mod_init(const WcModApi* a, const WcModInfo* info) {{
+    if (a->version < WC_MOD_API_VERSION) return 1;
+    api = a;
+    api->log(info->id, "hello");
+    // VIWaitForRetrace
+    api->hook_add(0x8002CF30u, WC_HOOK_POST, on_call, 0, 0);
+    return 0;
+}}
+"#
+    )
+}

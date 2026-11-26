@@ -1,0 +1,10 @@
+[package]
+name = "modman-gui"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+iced.workspace = true
+rfd.workspace = true
+modman-core.workspace = true
