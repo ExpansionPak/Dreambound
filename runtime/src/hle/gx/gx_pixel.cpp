@@ -12,13 +12,26 @@ extern "C" void GX__SetBlendMode_8017277c(uint32_t t, uint32_t s, uint32_t d, ui
 }
 PPC_NATIVE_OVERRIDE_VOID(8017277c, GX__SetBlendMode_8017277c, (uint32_t t, uint32_t s, uint32_t d, uint32_t op), (t, s, d, op));
 
+// kirby GXGetColorUpdate/GXGetAlphaUpdate read GXData cmode0
+static void MirrorCmode0Bit(uint32_t bit, uint32_t en) {
+    if (GxWorker::OnWorker() || ::GuestRegion::Current() != ::GuestRegion::Id::Kirby) return;
+    try {
+        const uint32_t gd = Memory::Read32(kGXDataPtrAddr);
+        if (!gd) return;
+        const uint32_t v = Memory::Read32(gd + 0x220u);
+        Memory::Write32(gd + 0x220u, en ? (v | bit) : (v & ~bit));
+    } RT_CATCH_FAIL(RT_TAG_GX, "MirrorCmode0Bit")
+}
+
 extern "C" void GX__SetColorUpdate_801727cc(uint32_t en) {
+    MirrorCmode0Bit(1u << 3, en);
     GX_DEFER_CALL(GX__SetColorUpdate_801727cc, en);
     GXSetColorUpdate(static_cast<GXBool>(en));
 }
 PPC_NATIVE_OVERRIDE_VOID(801727cc, GX__SetColorUpdate_801727cc, (uint32_t en), (en));
 
 extern "C" void GX__SetAlphaUpdate_801727f8(uint32_t en) {
+    MirrorCmode0Bit(1u << 4, en);
     GX_DEFER_CALL(GX__SetAlphaUpdate_801727f8, en);
     GXSetAlphaUpdate(static_cast<GXBool>(en));
 }

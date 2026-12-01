@@ -46,6 +46,8 @@ extern "C" uint32_t GX__Init_8016b850(uint32_t fifoBase, uint32_t fifoSize)
         Memory::Write32(kGXDataAddr + 0x5e8, 0);
         Memory::Write32(kGXDataAddr + 0x5fc, 0);
         Memory::Write32(kGXDataPtrAddr, kGXDataAddr);
+        // kirby cmode0, color + alpha update on
+        if (::GuestRegion::Current() == ::GuestRegion::Id::Kirby) Memory::Write32(kGXDataAddr + 0x220, 0x18u);
         // GXData+0x5F8 was just cleared; drop any stale recording shadow with it.
         BeginDisplayListRecording(0, 0);
     } catch (const ::Memory::AccessViolation& e) {
