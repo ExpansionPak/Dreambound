@@ -43,6 +43,8 @@ struct JoinInfo {
 void Initialize(const std::string& basicClientId, const std::string& basicTitle);
 void SetClient(const std::string& clientId);
 void SetActivity(Activity activity);
+// runtime-owned presence
+void SetBasicActivity(Activity activity);
 // An empty secret withdraws the invite.
 void SetJoin(JoinInfo join);
 // The secret of an invite the local user accepted in Discord, or empty. A non-zero wait only

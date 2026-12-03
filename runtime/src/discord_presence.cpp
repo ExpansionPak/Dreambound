@@ -108,6 +108,21 @@ public:
         SendActivityLocked();
     }
 
+    void SetBasicActivity(Activity activity) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        activity.startTimestamp = basicActivity_.startTimestamp;
+        basicActivity_ = std::move(activity);
+        if (customClient_) {
+            return;
+        }
+        activity_ = basicActivity_;
+        if (connected_) {
+            SendActivityLocked();
+        } else {
+            ReconnectAndSendLocked();
+        }
+    }
+
     void SetJoin(JoinInfo join) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!join.IsJoinable()) {
@@ -552,6 +567,10 @@ void SetClient(const std::string& clientId) {
 
 void SetActivity(Activity activity) {
     g_client.SetActivity(std::move(activity));
+}
+
+void SetBasicActivity(Activity activity) {
+    g_client.SetBasicActivity(std::move(activity));
 }
 
 void SetJoin(JoinInfo join) {

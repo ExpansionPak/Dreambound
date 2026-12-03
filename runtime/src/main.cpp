@@ -1389,7 +1389,12 @@ int RuntimeMain(int argc, char** argv) {
         }
         RuntimeConfigFile::LogLoadedConfig();
         if (!g_headless && RuntimeConfigFile::DiscordPresenceEnabled()) {
-            DiscordPresence::Initialize(RuntimeConfigFile::DiscordClientId(), "Mario Kart Wii");
+            DiscordPresence::Initialize(::GuestRegion::Current() == ::GuestRegion::Id::Kirby
+                                            ? RuntimeConfigFile::DiscordClientId("1579294793886859306")
+                                            : RuntimeConfigFile::DiscordClientId(),
+                                        ::GuestRegion::Current() == ::GuestRegion::Id::Kirby
+                                            ? "Kirby's Return to Dream Land"
+                                            : "Mario Kart Wii");
         }
         SystemBridge::Initialize();
         TranslatedFunctionRegistry::Finalize();
