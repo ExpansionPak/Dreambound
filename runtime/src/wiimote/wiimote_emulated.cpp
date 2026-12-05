@@ -3,6 +3,7 @@
 #include "wiimote_emulated.h"
 
 #include "guest_abi/guest_region.h"
+#include "discord_presence.h"
 #include "input_bindings.h"
 #include "runtime_log.h"
 
@@ -25,25 +26,55 @@ using Clock = std::chrono::steady_clock;
 using Report = std::vector<uint8_t>;
 
 constexpr uint16_t kLeft = 0x0100, kRight = 0x0200, kDown = 0x0400, kUp = 0x0800, kPlus = 0x1000;
-constexpr uint16_t kTwo = 0x0001, kOne = 0x0002, kB = 0x0004, kA = 0x0008, kMinus = 0x0010, kHome = 0x0080;
+constexpr uint16_t kTwo = 0x0001, kOne = 0x0002, kB = 0x0004, kA = 0x0008, kMinus = 0x0010;
 constexpr uint8_t kZeroG = 0x80, kOneG = 0x9A;
 constexpr size_t kEepromSize = 0x1700;
+constexpr size_t kSlots = 4;
 constexpr auto kReportInterval = std::chrono::milliseconds(10);
+constexpr auto kPadPollInterval = std::chrono::milliseconds(4);
 constexpr int kStickThreshold = 0x30;
+constexpr int kPointerDeadzone = 0x14;
+constexpr uint8_t kTriggerThreshold = 0x80;
 
 struct Input {
     uint16_t buttons = 0;
     bool shake = false;
+    bool pointer = false;
+    int pointerX = 0;
+    int pointerY = 0;
 };
 
-Input ReadHostInput() {
+// one PADRead for all slots
+void PadSnapshot(PADStatus (&out)[PAD_CHANMAX]) {
+    static std::mutex mutex;
+    static PADStatus pads[PAD_CHANMAX]{};
+    static Clock::time_point last{};
+    std::lock_guard<std::mutex> lock(mutex);
+    const auto now = Clock::now();
+    if (now - last >= kPadPollInterval) {
+        static const bool init = (PADInit(), true);
+        (void)init;
+        PADRead(pads);
+        last = now;
+    }
+    std::memcpy(out, pads, sizeof(pads));
+}
+
+// real gamepad on the port
+bool PadPresent(size_t slot) {
+    PADStatus pads[PAD_CHANMAX];
+    PadSnapshot(pads);
+    return pads[slot].err == PAD_ERR_NONE && PADGetIndexForPort(static_cast<u32>(slot)) >= 0;
+}
+
+// classic controller patch layout
+Input ReadHostInput(size_t slot) {
     Input in;
     if (InputBindings::InputBlocked()) return in;
-    PADInit();
-    PADStatus pads[PAD_CHANMAX]{};
-    PADRead(pads);
+    PADStatus pads[PAD_CHANMAX];
+    PadSnapshot(pads);
     bool left = false, right = false, up = false, down = false;
-    const PADStatus& p = pads[0];
+    const PADStatus& p = pads[slot];
     if (p.err == PAD_ERR_NONE) {
         const uint16_t b = p.button;
         left = (b & PAD_BUTTON_LEFT) || p.stickX < -kStickThreshold;
@@ -51,13 +82,17 @@ Input ReadHostInput() {
         up = (b & PAD_BUTTON_UP) || p.stickY > kStickThreshold;
         down = (b & PAD_BUTTON_DOWN) || p.stickY < -kStickThreshold;
         if (b & PAD_BUTTON_A) in.buttons |= kTwo;
-        if (b & (PAD_BUTTON_B | PAD_BUTTON_X)) in.buttons |= kOne;
-        if (b & PAD_TRIGGER_Z) in.buttons |= kA;
-        if (b & PAD_TRIGGER_R) in.buttons |= kB;
+        if (b & PAD_BUTTON_B) in.buttons |= kOne;
+        if (b & PAD_BUTTON_X) in.shake = true;
+        if (b & PAD_BUTTON_Y) in.buttons |= kMinus;
+        if ((b & (PAD_TRIGGER_L | PAD_TRIGGER_R)) || p.triggerLeft > kTriggerThreshold ||
+            p.triggerRight > kTriggerThreshold) in.buttons |= kA;
         if (b & PAD_BUTTON_START) in.buttons |= kPlus;
-        if (b & (PAD_BUTTON_Y | PAD_TRIGGER_L)) in.shake = true;
+        if (std::abs(p.substickX) > kPointerDeadzone || std::abs(p.substickY) > kPointerDeadzone) {
+            in.pointer = true; in.pointerX = p.substickX; in.pointerY = p.substickY;
+        }
     }
-    if (SDL_GetKeyboardFocus() != nullptr) {
+    if (slot == 0 && SDL_GetKeyboardFocus() != nullptr) {
         const bool* k = SDL_GetKeyboardState(nullptr);
         if (k) {
             left |= k[SDL_SCANCODE_LEFT]; right |= k[SDL_SCANCODE_RIGHT];
@@ -68,7 +103,6 @@ Input ReadHostInput() {
             if (k[SDL_SCANCODE_S]) in.buttons |= kB;
             if (k[SDL_SCANCODE_RETURN]) in.buttons |= kPlus;
             if (k[SDL_SCANCODE_BACKSPACE] || k[SDL_SCANCODE_RSHIFT]) in.buttons |= kMinus;
-            if (k[SDL_SCANCODE_H]) in.buttons |= kHome;
             if (k[SDL_SCANCODE_C]) in.shake = true;
         }
     }
@@ -88,7 +122,7 @@ uint8_t Checksum(const uint8_t* d, size_t n) {
 
 class EmulatedRemote {
 public:
-    EmulatedRemote() {
+    explicit EmulatedRemote(size_t slot) : m_slot(slot) {
         // dolphin default calibration
         const uint8_t ir[10] = {0x7F, 0x5D, 0x03, 0x80, 0x5D, 0x80, 0xA2, 0xB8, 0x7F, 0xA2};
         const uint8_t accel[9] = {kZeroG, kZeroG, kZeroG, 0, kOneG, kOneG, kOneG, 0, 0};
@@ -102,11 +136,18 @@ public:
         }
     }
 
-    bool Attached() const { return !m_asleep; }
+    // slot 0 always has the keyboard
+    bool Present() const { return m_slot == 0 || PadPresent(m_slot); }
+
+    bool Attached() const { return !m_asleep && Present(); }
 
     bool ConsumeWake() {
+        const bool present = Present();
+        if (present && !m_wasPresent) m_wake = true;
+        m_wasPresent = present;
+        if (!present) return false;
         if (m_asleep) {
-            if (ReadHostInput().buttons == 0) return false;
+            if (ReadHostInput(m_slot).buttons == 0) return false;
             m_asleep = false;
             m_wake = true;
         }
@@ -117,9 +158,14 @@ public:
         std::lock_guard<std::mutex> lock(m_mutex);
         m_linked = state == Bluetooth::LinkState::Ready;
         m_pending.clear();
-        m_mode = 0x30; m_continuous = false; m_lastSent = {}; m_lastButtons = 0xFFFF;
-        if (m_linked) RT_LOG(RT_TAG_HLE) << "Emulated Wii Remote connected to the game" << std::endl;
+        m_mode = 0x30; m_continuous = false; m_lastSent = {}; m_lastButtons = 0; m_resend = true;
+        if (m_linked) RT_LOG(RT_TAG_HLE) << "Emulated Wii Remote " << (m_slot + 1) << " connected to the game" << std::endl;
         else if (state == Bluetooth::LinkState::Down) SetRumble(false);
+    }
+
+    bool Linked() {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_linked;
     }
 
     void GuestDisconnect() {
@@ -138,7 +184,7 @@ public:
         case 0x10: break;
         case 0x11: m_leds = r[1] >> 4; if (ack) Ack(r[0], 0); break;
         case 0x12:
-            if (size >= 3) { m_continuous = enable; m_mode = r[2]; m_lastButtons = 0xFFFF; }
+            if (size >= 3) { m_continuous = enable; m_mode = r[2]; m_resend = true; }
             if (ack) Ack(r[0], 0);
             break;
         case 0x13: case 0x1A: m_ir = enable; if (ack) Ack(r[0], 0); break;
@@ -157,11 +203,13 @@ public:
         if (!m_pending.empty()) { out = std::move(m_pending.front()); m_pending.pop_front(); return true; }
         if (!m_linked) return false;
         const auto now = Clock::now();
-        if (now - m_lastSent < kReportInterval) return false;
-        const Input in = ReadHostInput();
+        const Input in = ReadHostInput(m_slot);
+        // button changes skip the interval
+        if (in.buttons == m_lastButtons && !m_resend && now - m_lastSent < kReportInterval) return false;
         const bool accelMode = m_mode == 0x31 || m_mode == 0x33 || m_mode == 0x35 || m_mode == 0x37;
-        if (!m_continuous && !accelMode && in.buttons == m_lastButtons) return false;
-        m_lastButtons = in.buttons; m_lastSent = now;
+        const bool irMode = m_mode == 0x33 || m_mode == 0x36 || m_mode == 0x37;
+        if (!m_resend && !m_continuous && !accelMode && !(irMode && m_ir) && in.buttons == m_lastButtons) return false;
+        m_lastButtons = in.buttons; m_lastSent = now; m_resend = false;
         out = Data(in);
         return true;
     }
@@ -170,7 +218,7 @@ private:
     void SetRumble(bool on) {
         if (on == m_rumble) return;
         m_rumble = on;
-        if (!on || PAD_HLE_RumbleEnabled()) PADControlMotor(0, on ? PAD_MOTOR_RUMBLE : PAD_MOTOR_STOP);
+        if (!on || PAD_HLE_RumbleEnabled()) PADControlMotor(static_cast<s32>(m_slot), on ? PAD_MOTOR_RUMBLE : PAD_MOTOR_STOP);
     }
 
     void PushButtons(Report& r) {
@@ -257,21 +305,47 @@ private:
         }
         auto accel = [&] { r.push_back(ax); r.push_back(ay); r.push_back(az); };
         auto fill = [&](size_t n, uint8_t v) { r.insert(r.end(), n, v); };
+        // c stick pointer, two sensor bar dots
+        int dots[2][2] = {{0x3FF, 0x3FF}, {0x3FF, 0x3FF}};
+        if (m_ir && in.pointer) {
+            const int cx = 512 - in.pointerX * 3, cy = 384 + in.pointerY * 2;
+            dots[0][0] = std::clamp(cx - 100, 0, 1023); dots[0][1] = std::clamp(cy, 0, 767);
+            dots[1][0] = std::clamp(cx + 100, 0, 1023); dots[1][1] = dots[0][1];
+        }
+        auto irExtended = [&] {
+            for (int i = 0; i < 4; ++i) {
+                if (i < 2 && dots[i][0] != 0x3FF) {
+                    const int x = dots[i][0], y = dots[i][1];
+                    r.push_back(static_cast<uint8_t>(x)); r.push_back(static_cast<uint8_t>(y));
+                    r.push_back(static_cast<uint8_t>(((y >> 8) << 6) | ((x >> 8) << 4) | 0x03));
+                } else {
+                    fill(3, 0xFF);
+                }
+            }
+        };
+        auto irBasic = [&] {
+            const int x1 = dots[0][0], y1 = dots[0][1], x2 = dots[1][0], y2 = dots[1][1];
+            r.push_back(static_cast<uint8_t>(x1)); r.push_back(static_cast<uint8_t>(y1));
+            r.push_back(static_cast<uint8_t>(((y1 >> 8) << 6) | ((x1 >> 8) << 4) | ((y2 >> 8) << 2) | (x2 >> 8)));
+            r.push_back(static_cast<uint8_t>(x2)); r.push_back(static_cast<uint8_t>(y2));
+            fill(5, 0xFF);
+        };
         switch (m_mode) {
         case 0x30: break;
         case 0x31: accel(); break;
         case 0x32: fill(8, 0); break;
-        case 0x33: accel(); fill(12, 0xFF); break;
+        case 0x33: accel(); irExtended(); break;
         case 0x34: fill(19, 0); break;
         case 0x35: accel(); fill(16, 0); break;
-        case 0x36: fill(10, 0xFF); fill(9, 0); break;
-        case 0x37: accel(); fill(10, 0xFF); fill(6, 0); break;
+        case 0x36: irBasic(); fill(9, 0); break;
+        case 0x37: accel(); irBasic(); fill(6, 0); break;
         case 0x3D: r.resize(1); fill(21, 0); break;
         default: r[0] = 0x30; break;
         }
         return r;
     }
 
+    const size_t m_slot;
     std::mutex m_mutex;
     std::deque<Report> m_pending;
     std::array<uint8_t, kEepromSize> m_eeprom{};
@@ -285,15 +359,36 @@ private:
     bool m_rumble = false;
     bool m_linked = false;
     bool m_asleep = false;
-    bool m_wake = true;
-    uint16_t m_lastButtons = 0xFFFF;
+    bool m_wake = false;
+    bool m_wasPresent = false;
+    uint16_t m_lastButtons = 0;
+    bool m_resend = true;
     unsigned m_shakeTick = 0;
     Clock::time_point m_lastSent{};
 };
 
-EmulatedRemote& Emu() {
-    static EmulatedRemote* remote = new EmulatedRemote();
-    return *remote;
+EmulatedRemote& Emu(size_t slot) {
+    static EmulatedRemote* remotes[kSlots] = {new EmulatedRemote(0), new EmulatedRemote(1),
+                                              new EmulatedRemote(2), new EmulatedRemote(3)};
+    return *remotes[slot];
+}
+
+// player count for discord
+void PublishPresence() {
+    static std::mutex mutex;
+    static int last = -1;
+    int players = 0;
+    for (size_t i = 0; i < kSlots; ++i) players += Emu(i).Linked() ? 1 : 0;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (players == last) return;
+    last = players;
+    DiscordPresence::Activity a;
+    a.details = "Kirby's Return to Dream Land";
+    a.state = players > 1 ? "Co-op" : "Solo";
+    if (players > 1) { a.partySize = static_cast<uint32_t>(players); a.partyMax = kSlots; }
+    a.largeImageKey = "icon";
+    a.largeImageText = "KirbyWiiRecomp";
+    DiscordPresence::SetBasicActivity(std::move(a));
 }
 
 } // namespace
@@ -309,50 +404,48 @@ bool EmulatedEnabled() {
 
 CompositeHost::CompositeHost(Bluetooth::RemoteHost& physical) : m_physical(physical) {}
 
-Bluetooth::RemoteHost& CompositeHost::Pick(size_t slot) const {
-    if (slot != 0) return m_physical;
-    if (!m_linkUp0) m_emuSlot0 = EmulatedEnabled() && !m_physical.IsAttached(0);
-    return m_physical;
+bool CompositeHost::Emulated(size_t slot) const {
+    if (slot >= kSlots) return false;
+    if (!m_linkUp[slot]) m_emu[slot] = EmulatedEnabled() && !m_physical.IsAttached(slot);
+    return m_emu[slot];
 }
 
 bool CompositeHost::IsAttached(size_t slot) const {
-    Pick(slot);
-    return slot == 0 && m_emuSlot0 ? Emu().Attached() : m_physical.IsAttached(slot);
+    return Emulated(slot) ? Emu(slot).Attached() : m_physical.IsAttached(slot);
 }
 
 bool CompositeHost::ConsumeWake(size_t slot) {
-    Pick(slot);
-    return slot == 0 && m_emuSlot0 ? Emu().ConsumeWake() : m_physical.ConsumeWake(slot);
+    return Emulated(slot) ? Emu(slot).ConsumeWake() : m_physical.ConsumeWake(slot);
 }
 
 bool CompositeHost::PopInputReport(size_t slot, std::vector<uint8_t>& report) {
-    if (slot == 0 && m_emuSlot0) return Emu().Pop(report);
+    if (slot < kSlots && m_emu[slot]) return Emu(slot).Pop(report);
     return m_physical.PopInputReport(slot, report);
 }
 
 void CompositeHost::SendOutputReport(size_t slot, const uint8_t* report, size_t size) {
-    if (slot == 0 && m_emuSlot0) Emu().Output(report, size);
+    if (slot < kSlots && m_emu[slot]) Emu(slot).Output(report, size);
     else m_physical.SendOutputReport(slot, report, size);
 }
 
 void CompositeHost::OnLinkStateChanged(size_t slot, Bluetooth::LinkState state) {
-    if (slot == 0) {
-        Pick(0);
-        m_linkUp0 = state != Bluetooth::LinkState::Down;
-        if (m_emuSlot0) { Emu().LinkChanged(state); return; }
+    if (slot < kSlots) {
+        const bool emu = Emulated(slot);
+        m_linkUp[slot] = state != Bluetooth::LinkState::Down;
+        if (emu) { Emu(slot).LinkChanged(state); PublishPresence(); return; }
     }
     m_physical.OnLinkStateChanged(slot, state);
 }
 
 void CompositeHost::OnGuestDisconnect(size_t slot) {
-    if (slot == 0 && m_emuSlot0) Emu().GuestDisconnect();
+    if (slot < kSlots && m_emu[slot]) { Emu(slot).GuestDisconnect(); PublishPresence(); }
     else m_physical.OnGuestDisconnect(slot);
 }
 
 void CompositeHost::OnGuestInquiry(bool active) { m_physical.OnGuestInquiry(active); }
 
 const char* CompositeHost::DeviceName(size_t slot) const {
-    return slot == 0 && m_emuSlot0 ? "Nintendo RVL-CNT-01" : m_physical.DeviceName(slot);
+    return slot < kSlots && m_emu[slot] ? "Nintendo RVL-CNT-01" : m_physical.DeviceName(slot);
 }
 
 } // namespace Wiimote

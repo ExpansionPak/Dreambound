@@ -53,7 +53,8 @@ constexpr uint64_t kRetryDelayUs = 3'000'000;
 constexpr uint8_t kReasonRemoteUserTerminated = 0x13;
 // Output reports carry at most 21 payload bytes; anything longer is not a Wii Remote report.
 constexpr size_t kMaxReportSize = 22;
-constexpr size_t kInputBacklog = 8;
+// keep input fresh
+constexpr size_t kInputBacklog = 2;
 
 } // namespace L2capDetail
 

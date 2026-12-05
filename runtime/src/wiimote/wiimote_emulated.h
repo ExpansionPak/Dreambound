@@ -23,11 +23,11 @@ public:
     const char* DeviceName(size_t slot) const override;
 
 private:
-    Bluetooth::RemoteHost& Pick(size_t slot) const;
+    bool Emulated(size_t slot) const;
     Bluetooth::RemoteHost& m_physical;
     // latched while linked
-    mutable bool m_emuSlot0 = false;
-    bool m_linkUp0 = false;
+    mutable std::array<bool, 4> m_emu{};
+    std::array<bool, 4> m_linkUp{};
 };
 
 } // namespace Wiimote
