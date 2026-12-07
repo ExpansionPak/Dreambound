@@ -1407,7 +1407,7 @@ int RuntimeMain(int argc, char** argv) {
         // We use auto backend (or specific if needed) and set a default window size.
         // This is required for GX commands (like texture loading) to work.
         AuroraConfig auroraConfig = {};
-        auroraConfig.appName = RuntimeProduct::Active().displayName.data();
+        auroraConfig.appName = RuntimeConfigFile::WindowTitle();
         ApplyWindowIcon(auroraConfig);
         const auto applicationDataDirectory = RuntimeConfigFile::ApplicationDataDirectory();
         const auto rendererCacheDirectory = applicationDataDirectory / "Cache";
