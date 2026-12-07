@@ -32,6 +32,7 @@ target_include_directories(usb-1.0
 )
 set_target_properties(usb-1.0 PROPERTIES UNITY_BUILD OFF)
 add_library(LibUSB::LibUSB ALIAS usb-1.0)
+export(TARGETS usb-1.0 FILE "${CMAKE_CURRENT_BINARY_DIR}/usb-1.0Targets.cmake")
 
 # SDL's FindLibUSB expects an installed copy. Satisfy its presence checks with this target
 # instead: the alias pre-empts the imported target it would otherwise create, and the link
