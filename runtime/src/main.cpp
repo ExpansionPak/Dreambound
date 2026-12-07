@@ -1408,6 +1408,8 @@ int RuntimeMain(int argc, char** argv) {
         // This is required for GX commands (like texture loading) to work.
         AuroraConfig auroraConfig = {};
         auroraConfig.appName = RuntimeConfigFile::WindowTitle();
+        const std::string displayMode = RuntimeConfigFile::DisplayMode("windowed");
+        auroraConfig.startFullscreen = displayMode != "windowed";
         ApplyWindowIcon(auroraConfig);
         const auto applicationDataDirectory = RuntimeConfigFile::ApplicationDataDirectory();
         const auto rendererCacheDirectory = applicationDataDirectory / "Cache";
@@ -1497,6 +1499,9 @@ int RuntimeMain(int argc, char** argv) {
         if (auroraInfo.initializationStatus != AURORA_INITIALIZATION_SUCCESS) {
             throw std::runtime_error(auroraInfo.initializationError != nullptr
                 ? auroraInfo.initializationError : "No supported graphics backend is available");
+        }
+        if (displayMode == "exclusive") {
+            aurora_set_display_mode(AURORA_DISPLAY_MODE_EXCLUSIVE);
         }
         if (requestedBackend != BACKEND_AUTO && auroraInfo.backend != requestedBackend) {
             RT_LOG(RT_TAG_RUNTIME) << "graphics_api=\"" << backend
