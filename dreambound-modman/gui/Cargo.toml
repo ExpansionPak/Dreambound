@@ -8,7 +8,11 @@ anyhow.workspace = true
 iced.workspace = true
 rfd.workspace = true
 modman-core.workspace = true
+sdl3-sys = "0.7"
 
 [[bin]]
 name = "Dreambound"
 path = "src/main.rs"
+
+[features]
+static-sdl = ["sdl3-sys/build-from-source-static"]

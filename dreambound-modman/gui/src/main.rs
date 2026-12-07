@@ -1,5 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod controls;
+mod gamepad;
 mod mods;
 mod wizard;
 
@@ -31,6 +33,7 @@ fn main() -> iced::Result {
 pub enum Tab {
     Play,
     Mods,
+    Controls,
     Settings,
 }
 
@@ -39,6 +42,7 @@ pub enum Message {
     Frame(Instant),
     Wizard(wizard::Msg),
     Mods(mods::Msg),
+    Controls(controls::Msg),
     Tab(Tab),
     Play,
     Open(PathBuf),
@@ -53,6 +57,7 @@ struct App {
     wizard: Option<Wizard>,
     tab: Tab,
     mods: Option<mods::Mods>,
+    controls: controls::Controls,
     now: Instant,
     status: String,
     settings_error: String,
@@ -70,6 +75,7 @@ impl App {
             wizard,
             tab: Tab::Play,
             mods: None,
+            controls: controls::Controls::new(PathBuf::new()),
             now: Instant::now(),
             status: String::new(),
             settings_error: String::new(),
@@ -82,6 +88,7 @@ impl App {
 
     fn set_install(&mut self, install: Install) {
         self.mods = Some(mods::Mods::new(Paths::for_install(&install)));
+        self.controls.set_user_data(install.user_data());
         self.install = Some(install);
     }
 
@@ -129,6 +136,7 @@ impl App {
                     return m.update(msg);
                 }
             }
+            Message::Controls(msg) => self.controls.update(msg, Instant::now()),
             Message::Tab(tab) => {
                 self.tab = tab;
                 if tab == Tab::Mods
@@ -178,7 +186,7 @@ impl App {
         let mut subs = Vec::new();
         let animating = match &self.wizard {
             Some(w) => w.animating(now),
-            None => false,
+            None => self.tab == Tab::Controls && self.controls.animating(now),
         };
         if animating {
             subs.push(window::frames().map(Message::Frame));
@@ -190,6 +198,7 @@ impl App {
                         subs.push(m.subscription());
                     }
                 }
+                Tab::Controls => subs.push(Subscription::run(gamepad::events).map(|e| Message::Controls(controls::Msg::Pad(e)))),
                 Tab::Play | Tab::Settings => {}
             }
         }
@@ -209,6 +218,7 @@ impl App {
             space::horizontal(),
             tab("Play", Tab::Play),
             tab("Mods", Tab::Mods),
+            tab("Controls", Tab::Controls),
             tab("Settings", Tab::Settings),
         ]
         .spacing(6)
@@ -219,6 +229,7 @@ impl App {
                 Some(m) => m.view(),
                 None => space().into(),
             },
+            Tab::Controls => self.controls.view(self.now),
             Tab::Settings => self.settings_tab(),
         };
         column![header, rule::horizontal(1), container(body).height(Fill)].spacing(12).padding(16).into()

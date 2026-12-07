@@ -1,6 +1,7 @@
 // mods folder model
 
 pub mod install;
+pub mod pad;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
