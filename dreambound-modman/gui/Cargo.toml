@@ -8,3 +8,7 @@ anyhow.workspace = true
 iced.workspace = true
 rfd.workspace = true
 modman-core.workspace = true
+
+[[bin]]
+name = "Dreambound"
+path = "src/main.rs"

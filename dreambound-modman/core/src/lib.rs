@@ -1,5 +1,7 @@
 // mods folder model
 
+pub mod install;
+
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -111,23 +113,37 @@ pub struct Paths {
     pub game_exe: Option<PathBuf>,
 }
 
-// --mods-dir, MODMAN_MODS_DIR, portable game dir, data dir
+impl Paths {
+    pub fn for_install(install: &install::Install) -> Self {
+        let exe = install.exe();
+        Self {
+            mods_dir: install.mods_dir(),
+            game_dir: exe.parent().map(Path::to_path_buf),
+            game_exe: exe.is_file().then_some(exe),
+        }
+    }
+}
+
 pub fn find_paths(mods_dir: Option<PathBuf>, game_dir: Option<PathBuf>) -> Paths {
+    let exe_dir = install::exe_dir();
     let game_dir = game_dir
         .or_else(|| std::env::var_os("WIICOMPILED_GAME_DIR").map(PathBuf::from))
-        .or_else(|| std::env::current_dir().ok().filter(|d| looks_like_game_dir(d)))
-        .or_else(|| {
-            std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)).filter(|d| looks_like_game_dir(d))
-        });
+        .or_else(|| std::env::current_dir().ok().and_then(|d| game_dir_in(&d)))
+        .or_else(|| exe_dir.as_deref().and_then(game_dir_in))
+        .or_else(|| install::find_install(None).and_then(|i| i.exe().parent().map(Path::to_path_buf)));
     let game_exe = game_dir.as_ref().and_then(|d| GAME_EXES.iter().map(|e| d.join(e)).find(|p| p.is_file()));
     let mods_dir = mods_dir
         .or_else(|| std::env::var_os("MODMAN_MODS_DIR").map(PathBuf::from))
-        .unwrap_or_else(|| match &game_dir {
-            Some(d) if d.join("portable.txt").is_file() => d.join("UserData").join("mods"),
-            _ => data_dir().join("mods"),
+        .unwrap_or_else(|| match game_dir.as_deref().and_then(install::portable_root) {
+            Some(root) => root.join("UserData").join("mods"),
+            None => data_dir().join("mods"),
         });
     let abs = |p: PathBuf| std::path::absolute(&p).unwrap_or(p);
     Paths { mods_dir: abs(mods_dir), game_dir: game_dir.map(abs), game_exe: game_exe.map(abs) }
+}
+
+fn game_dir_in(dir: &Path) -> Option<PathBuf> {
+    [dir.to_path_buf(), dir.join("bin")].into_iter().find(|d| GAME_EXES.iter().any(|e| d.join(e).is_file()))
 }
 
 // returns pid
@@ -135,10 +151,6 @@ pub fn launch(paths: &Paths) -> Result<u32> {
     let exe = paths.game_exe.as_ref().ok_or_else(|| anyhow!("no game, use --game-dir"))?;
     let dir = exe.parent().unwrap_or(Path::new("."));
     Ok(std::process::Command::new(exe).current_dir(dir).spawn()?.id())
-}
-
-fn looks_like_game_dir(dir: &Path) -> bool {
-    dir.join("portable.txt").is_file() || GAME_EXES.iter().any(|e| dir.join(e).is_file())
 }
 
 fn data_dir() -> PathBuf {

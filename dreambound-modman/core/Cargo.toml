@@ -8,3 +8,6 @@ anyhow.workspace = true
 serde.workspace = true
 toml.workspace = true
 zip.workspace = true
+nod.workspace = true
+zerocopy.workspace = true
+toml_edit.workspace = true

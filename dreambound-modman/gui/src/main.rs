@@ -1,159 +1,172 @@
-// modman gui
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
-use iced::widget::{button, checkbox, column, container, row, rule, scrollable, space, text, text_input};
-use iced::{Center, Element, Fill, Subscription, Task, Theme, event, time, window};
-use modman_core::{Fingerprint, ModInfo, Mods, Paths, find_paths, fingerprint, launch};
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+mod mods;
+mod wizard;
+
+use iced::widget::{button, checkbox, column, container, pick_list, row, rule, space, text};
+use iced::{Center, Element, Fill, Subscription, Task, Theme, window};
+use modman_core::Paths;
+use modman_core::install::{self, Install};
+use std::path::PathBuf;
+use std::time::Instant;
+use wizard::{Outcome, Wizard};
 
 fn main() -> iced::Result {
-    let (mut mods_dir, mut game_dir) = (None, None);
+    let mut install_arg = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--mods-dir" => mods_dir = args.next().map(PathBuf::from),
-            "--game-dir" => game_dir = args.next().map(PathBuf::from),
-            _ => {}
+        if arg == "--install" {
+            install_arg = args.next().map(PathBuf::from);
         }
     }
-    let paths = find_paths(mods_dir, game_dir);
-    iced::application(move || App::new(paths.clone()), App::update, App::view)
-        .title("dreambound-modman")
+    let found = install::find_install(install_arg);
+    iced::application(move || App::new(found.clone()), App::update, App::view)
+        .title("Dreambound")
         .subscription(App::subscription)
-        .window_size((860.0, 540.0))
+        .window_size((900.0, 600.0))
         .run()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Play,
+    Mods,
+    Settings,
+}
+
 #[derive(Debug, Clone)]
-enum Message {
-    Poll,
-    Refresh,
+pub enum Message {
+    Frame(Instant),
+    Wizard(wizard::Msg),
+    Mods(mods::Msg),
+    Tab(Tab),
+    Play,
     Open(PathBuf),
-    Launch,
-    Select(String),
-    Toggle(String, bool),
-    Move(String, usize),
-    Remove(String),
-    PickZip,
-    PickFolder,
-    Install(Option<PathBuf>),
-    NewId(String),
-    NewCode(bool),
-    Create,
+    ChangeDisc,
+    SetVideo(&'static str, &'static str),
+    SetScale(f64),
+    SetPrecompile(bool),
 }
 
 struct App {
-    paths: Paths,
-    mods: Vec<ModInfo>,
-    selected: Option<String>,
+    install: Option<Install>,
+    wizard: Option<Wizard>,
+    tab: Tab,
+    mods: Option<mods::Mods>,
+    now: Instant,
     status: String,
-    new_id: String,
-    new_code: bool,
-    confirm_remove: bool,
-    stamp: Fingerprint,
+    settings_error: String,
 }
 
 impl App {
-    fn new(paths: Paths) -> Self {
-        let mut app = Self {
-            paths,
-            mods: Vec::new(),
-            selected: None,
-            status: String::new(),
-            new_id: String::new(),
-            new_code: false,
-            confirm_remove: false,
-            stamp: Vec::new(),
+    fn new(found: Option<Install>) -> Self {
+        let wizard = match &found {
+            None => Some(Wizard::fresh()),
+            Some(i) if !i.disc_ready() => Some(Wizard::disc_only(i.clone(), false)),
+            Some(_) => None,
         };
-        app.reload();
+        let mut app = Self {
+            install: None,
+            wizard,
+            tab: Tab::Play,
+            mods: None,
+            now: Instant::now(),
+            status: String::new(),
+            settings_error: String::new(),
+        };
+        if let Some(i) = found {
+            app.set_install(i);
+        }
         app
     }
 
-    fn reload(&mut self) {
-        self.stamp = fingerprint(&self.paths.mods_dir);
-        match Mods::open(&self.paths.mods_dir) {
-            Ok(m) => self.mods = m.infos(),
-            Err(e) => self.status = format!("{e:#}"),
-        }
-        if self.selected.as_ref().is_some_and(|id| !self.mods.iter().any(|m| &m.id == id)) {
-            self.selected = None;
-        }
+    fn set_install(&mut self, install: Install) {
+        self.mods = Some(mods::Mods::new(Paths::for_install(&install)));
+        self.install = Some(install);
     }
 
-    // apply, save, reload
-    fn change<T>(&mut self, f: impl FnOnce(&mut Mods) -> anyhow::Result<T>) -> Option<T> {
-        let result = Mods::open(&self.paths.mods_dir).and_then(|mut m| {
-            let value = f(&mut m)?;
-            m.save()?;
-            Ok(value)
-        });
-        self.reload();
-        result.map_err(|e| self.status = format!("{e:#}")).ok()
+    fn play(&mut self) {
+        let Some(install) = &self.install else { return };
+        if !install.disc_ready() {
+            self.status = "The disc isn't set up yet.".into();
+            return;
+        }
+        self.status = match modman_core::launch(&Paths::for_install(install)) {
+            Ok(_) => "Game started.".into(),
+            Err(e) => format!("Couldn't start the game: {e:#}"),
+        };
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Poll => {
-                if fingerprint(&self.paths.mods_dir) != self.stamp {
-                    self.reload();
+            Message::Frame(now) => {
+                self.now = now;
+                if let Some(w) = &mut self.wizard {
+                    w.tick();
                 }
             }
-            Message::Refresh => self.reload(),
-            Message::Open(path) => {
-                let _ = std::fs::create_dir_all(&path);
-                open_path(&path);
+            Message::Wizard(msg) => {
+                let Some(w) = &mut self.wizard else { return Task::none() };
+                let task = w.update(msg);
+                match w.take_outcome() {
+                    Some(Outcome::Main(i)) => {
+                        self.wizard = None;
+                        self.set_install(i);
+                    }
+                    Some(Outcome::Play(i)) => {
+                        self.wizard = None;
+                        self.set_install(i);
+                        self.play();
+                    }
+                    Some(Outcome::Abort) => self.wizard = None,
+                    None => {}
+                }
+                self.now = Instant::now();
+                return task;
             }
-            Message::Launch => {
-                self.status = match launch(&self.paths) {
-                    Ok(pid) => format!("started pid {pid}"),
-                    Err(e) => format!("{e:#}"),
+            Message::Mods(msg) => {
+                if let Some(m) = &mut self.mods {
+                    return m.update(msg);
                 }
             }
-            Message::Select(id) => {
-                self.selected = Some(id);
-                self.confirm_remove = false;
-            }
-            Message::Toggle(id, on) => {
-                if self.change(|m| m.set_enabled(&id, on)).is_some() {
-                    self.status = format!("{} {id}", if on { "enabled" } else { "disabled" });
+            Message::Tab(tab) => {
+                self.tab = tab;
+                if tab == Tab::Mods
+                    && let Some(m) = &mut self.mods
+                {
+                    m.reload();
                 }
             }
-            Message::Move(id, to) => {
-                if self.change(|m| m.move_to(&id, to)).is_some() {
-                    self.status = format!("moved {id}");
+            Message::Play => self.play(),
+            Message::Open(path) => mods::open_path(&path),
+            Message::SetVideo(key, value) => {
+                if let Some(i) = &self.install {
+                    self.settings_error = match i.set_video(key, value) {
+                        Ok(()) => String::new(),
+                        Err(e) => format!("Couldn't save: {e:#}"),
+                    };
                 }
             }
-            Message::Remove(_) if !self.confirm_remove => self.confirm_remove = true,
-            Message::Remove(id) => {
-                self.confirm_remove = false;
-                if self.change(|m| m.remove(&id)).is_some() {
-                    self.status = format!("removed {id}");
+            Message::SetScale(scale) => {
+                if let Some(i) = &self.install {
+                    self.settings_error = match i.set_video_float("resolution_multiplier", scale) {
+                        Ok(()) => String::new(),
+                        Err(e) => format!("Couldn't save: {e:#}"),
+                    };
                 }
             }
-            Message::PickZip => {
-                let pick = rfd::AsyncFileDialog::new().add_filter("zip", &["zip"]).pick_file();
-                return Task::perform(pick, |f| Message::Install(f.map(|f| f.path().to_path_buf())));
-            }
-            Message::PickFolder => {
-                let pick = rfd::AsyncFileDialog::new().pick_folder();
-                return Task::perform(pick, |f| Message::Install(f.map(|f| f.path().to_path_buf())));
-            }
-            Message::Install(None) => {}
-            Message::Install(Some(path)) => {
-                if let Some(id) = self.change(|m| m.install(&path, true, false)) {
-                    self.status = format!("installed {id}");
-                    self.selected = Some(id);
+            Message::SetPrecompile(on) => {
+                if let Some(i) = &self.install {
+                    self.settings_error = match i.set_video_bool("precompile_shaders", on) {
+                        Ok(()) => String::new(),
+                        Err(e) => format!("Couldn't save: {e:#}"),
+                    };
                 }
             }
-            Message::NewId(id) => self.new_id = id,
-            Message::NewCode(on) => self.new_code = on,
-            Message::Create => {
-                let id = self.new_id.trim().to_string();
-                let code = self.new_code;
-                if !id.is_empty() && self.change(|m| m.create(&id, None, code)).is_some() {
-                    self.status = format!("made {id}");
-                    self.selected = Some(id);
-                    self.new_id.clear();
+            Message::ChangeDisc => {
+                if let Some(i) = &self.install {
+                    self.wizard = Some(Wizard::disc_only(i.clone(), true));
+                    self.now = Instant::now();
                 }
             }
         }
@@ -161,132 +174,176 @@ impl App {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        let poll = time::every(Duration::from_secs(1)).map(|_| Message::Poll);
-        let drops = event::listen_with(|e, _, _| match e {
-            iced::Event::Window(window::Event::FileDropped(path)) => Some(Message::Install(Some(path))),
-            _ => None,
-        });
-        Subscription::batch([poll, drops])
+        let now = Instant::now();
+        let mut subs = Vec::new();
+        let animating = match &self.wizard {
+            Some(w) => w.animating(now),
+            None => false,
+        };
+        if animating {
+            subs.push(window::frames().map(Message::Frame));
+        }
+        if self.wizard.is_none() {
+            match self.tab {
+                Tab::Mods => {
+                    if let Some(m) = &self.mods {
+                        subs.push(m.subscription());
+                    }
+                }
+                Tab::Play | Tab::Settings => {}
+            }
+        }
+        Subscription::batch(subs)
     }
 
     fn view(&self) -> Element<'_, Message> {
-        let top = row![
-            text(self.paths.mods_dir.display().to_string()).style(text::secondary),
+        if let Some(w) = &self.wizard {
+            return w.view(self.now);
+        }
+        let tab = |label: &'static str, t: Tab| {
+            let style: fn(&Theme, button::Status) -> button::Style = if self.tab == t { button::primary } else { button::text };
+            button(label).style(style).on_press(Message::Tab(t))
+        };
+        let header = row![
+            text("Dreambound").size(22),
             space::horizontal(),
-            button("Refresh").style(button::secondary).on_press(Message::Refresh),
-            button("Open folder").style(button::secondary).on_press(Message::Open(self.paths.mods_dir.clone())),
-            button("Launch").on_press_maybe(self.paths.game_exe.is_some().then_some(Message::Launch)),
+            tab("Play", Tab::Play),
+            tab("Mods", Tab::Mods),
+            tab("Settings", Tab::Settings),
         ]
-        .spacing(8)
+        .spacing(6)
         .align_y(Center);
+        let body: Element<'_, Message> = match self.tab {
+            Tab::Play => self.play_tab(),
+            Tab::Mods => match &self.mods {
+                Some(m) => m.view(),
+                None => space().into(),
+            },
+            Tab::Settings => self.settings_tab(),
+        };
+        column![header, rule::horizontal(1), container(body).height(Fill)].spacing(12).padding(16).into()
+    }
 
-        let body = row![
-            container(self.list()).width(360),
-            rule::vertical(1),
-            container(self.details()).width(Fill).padding([0, 12]),
-        ]
-        .height(Fill);
-
-        let creatable = !self.new_id.trim().is_empty();
-        let bottom = row![
-            button("Install zip").style(button::secondary).on_press(Message::PickZip),
-            button("Install folder").style(button::secondary).on_press(Message::PickFolder),
-            space::horizontal(),
-            text_input("new mod id", &self.new_id).on_input(Message::NewId).on_submit(Message::Create).width(180),
-            checkbox(self.new_code).label("code").on_toggle(Message::NewCode),
-            button("Create").on_press_maybe(creatable.then_some(Message::Create)),
-        ]
-        .spacing(8)
-        .align_y(Center);
-
+    fn settings_tab(&self) -> Element<'_, Message> {
+        let Some(install) = &self.install else { return space().into() };
+        let setting = |label: &'static str, key: &'static str, options: &'static [Choice], fallback: &'static str| {
+            let current = install.video(key).unwrap_or_else(|| fallback.to_string());
+            let selected = options.iter().find(|c| c.value == current).copied();
+            row![
+                text(label).width(160),
+                pick_list(options, selected, move |c: Choice| Message::SetVideo(key, c.value)).width(320),
+            ]
+            .spacing(12)
+            .align_y(Center)
+        };
+        let scale = install.video_float("resolution_multiplier").unwrap_or(1.0);
+        let current_scale = SCALES.iter().find(|c| (c.value - scale).abs() < 0.001).copied();
         column![
-            top,
-            rule::horizontal(1),
-            body,
-            rule::horizontal(1),
-            bottom,
-            text(self.status.as_str()).size(13).style(text::secondary),
+            setting("Window title", "window_title", TITLES, "dreambound"),
+            setting("Display mode", "display_mode", DISPLAY_MODES, "windowed"),
+            setting("Graphics API", "graphics_api", GRAPHICS_APIS, "auto"),
+            row![
+                text("Internal resolution").width(160),
+                pick_list(SCALES, current_scale, |c: Scale| Message::SetScale(c.value)).width(320),
+            ]
+            .spacing(12)
+            .align_y(Center),
+            checkbox(install.video_bool("precompile_shaders").unwrap_or(false))
+                .label("Compile shaders before the game starts")
+                .on_toggle(Message::SetPrecompile),
+            text("Changes apply the next time the game starts.").size(13).style(text::secondary),
+            text(self.settings_error.as_str()).style(text::danger),
         ]
-        .spacing(10)
-        .padding(12)
+        .spacing(12)
         .into()
     }
 
-    fn list(&self) -> Element<'_, Message> {
-        if self.mods.is_empty() {
-            return text("no mods").style(text::secondary).into();
-        }
-        let count = self.mods.len();
-        let mut list = column![].spacing(2);
-        for m in &self.mods {
-            let id = m.id.clone();
-            let style: fn(&Theme, button::Status) -> button::Style =
-                if self.selected.as_ref() == Some(&m.id) { button::primary } else { button::text };
-            let label = format!("{}. {} {} {}", m.position + 1, m.display_name(), m.version(), m.mark());
-            let toggle_id = id.clone();
-            list = list.push(
-                row![
-                    checkbox(m.enabled).on_toggle(move |on| Message::Toggle(toggle_id.clone(), on)),
-                    button(text(label.trim_end().to_string())).width(Fill).style(style).on_press(Message::Select(id.clone())),
-                    button("↑").style(button::text).on_press_maybe((m.position > 0).then(|| Message::Move(id.clone(), m.position - 1))),
-                    button("↓").style(button::text).on_press_maybe((m.position + 1 < count).then(|| Message::Move(id.clone(), m.position + 1))),
-                ]
-                .spacing(4)
-                .align_y(Center),
-            );
-        }
-        scrollable(list).into()
-    }
-
-    fn details(&self) -> Element<'_, Message> {
-        let Some(m) = self.selected.as_ref().and_then(|id| self.mods.iter().find(|m| &m.id == id)) else {
-            return space().into();
+    fn play_tab(&self) -> Element<'_, Message> {
+        let Some(install) = &self.install else { return space().into() };
+        let ready = install.disc_ready();
+        let disc = match install.dvd_root() {
+            Some(d) if ready => d.display().to_string(),
+            Some(d) => format!("{} (missing)", d.display()),
+            None => "Not set up".into(),
         };
-        let mut col = column![
-            text(format!("{} {}", m.display_name(), m.version())).size(22),
-            text(m.id.as_str()).style(text::secondary),
+        let enabled = self.mods.as_ref().map(|m| m.enabled()).unwrap_or(0);
+        let mods_line = match enabled {
+            0 => "None enabled".to_string(),
+            1 => "1 enabled".to_string(),
+            n => format!("{n} enabled"),
+        };
+        let line = |label: &'static str, value: String, action: Element<'static, Message>| {
+            row![text(label).width(110).style(text::secondary), text(value).width(Fill), action].spacing(12).align_y(Center)
+        };
+        column![
+            space().height(20),
+            button(text("Play").size(22)).padding([12, 48]).on_press_maybe(ready.then_some(Message::Play)),
+            text(self.status.as_str()).style(text::secondary),
+            space().height(Fill),
+            line(
+                "Install folder",
+                install.root.display().to_string(),
+                button("Open").style(button::secondary).on_press(Message::Open(install.root.clone())).into()
+            ),
+            line("Disc", disc, button("Change disc").style(button::secondary).on_press(Message::ChangeDisc).into()),
+            line("Mods", mods_line, button("Manage").style(button::secondary).on_press(Message::Tab(Tab::Mods)).into()),
         ]
-        .spacing(6);
-        if let Some(man) = &m.manifest {
-            if let Some(d) = &man.description {
-                col = col.push(text(d.as_str()));
-            }
-            for (label, list) in [("by", &man.authors), ("needs", &man.depends), ("conflicts with", &man.conflicts)] {
-                if !list.is_empty() {
-                    col = col.push(text(format!("{label} {}", list.join(", "))));
-                }
-            }
-        }
-        let parts: Vec<&str> = [(m.has_files, "files"), (m.has_code, "code")].iter().filter(|p| p.0).map(|p| p.1).collect();
-        if !parts.is_empty() {
-            col = col.push(text(format!("has {}", parts.join(" + "))));
-        }
-        for p in &m.problems {
-            col = col.push(text(p.as_str()).style(text::danger));
-        }
-        for w in &m.warnings {
-            col = col.push(text(w.as_str()).style(text::warning));
-        }
-        let remove = if self.confirm_remove { "Confirm" } else { "Remove" };
-        col.push(space().height(8))
-            .push(
-                row![
-                    button("Open").style(button::secondary).on_press(Message::Open(m.folder.clone())),
-                    button(remove).style(button::danger).on_press(Message::Remove(m.id.clone())),
-                ]
-                .spacing(8),
-            )
-            .into()
+        .spacing(12)
+        .align_x(Center)
+        .into()
     }
 }
 
-fn open_path(path: &Path) {
-    let opener = if cfg!(windows) {
-        "explorer"
-    } else if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    let _ = std::process::Command::new(opener).arg(path).spawn();
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Choice {
+    value: &'static str,
+    label: &'static str,
 }
+
+impl std::fmt::Display for Choice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label)
+    }
+}
+
+const fn choice(value: &'static str, label: &'static str) -> Choice {
+    Choice { value, label }
+}
+
+const TITLES: &[Choice] = &[choice("dreambound", "Dreambound"), choice("kirby", "Kirby's Return to Dream Land")];
+
+const DISPLAY_MODES: &[Choice] = &[
+    choice("windowed", "Windowed"),
+    choice("borderless", "Borderless Fullscreen"),
+    choice("exclusive", "Exclusive Fullscreen"),
+];
+
+#[cfg(windows)]
+const GRAPHICS_APIS: &[Choice] = &[choice("auto", "Auto"), choice("d3d12", "Direct3D 12"), choice("vulkan", "Vulkan")];
+#[cfg(target_os = "macos")]
+const GRAPHICS_APIS: &[Choice] = &[choice("auto", "Auto"), choice("metal", "Metal")];
+#[cfg(not(any(windows, target_os = "macos")))]
+const GRAPHICS_APIS: &[Choice] = &[choice("auto", "Auto"), choice("vulkan", "Vulkan")];
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Scale {
+    value: f64,
+    label: &'static str,
+}
+
+impl std::fmt::Display for Scale {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label)
+    }
+}
+
+const SCALES: &[Scale] = &[
+    Scale { value: 0.0, label: "Match Window" },
+    Scale { value: 1.0, label: "Native (640x528)" },
+    Scale { value: 1.5, label: "1.5x (960x792)" },
+    Scale { value: 2.0, label: "2x (1280x1056)" },
+    Scale { value: 3.0, label: "3x (1920x1584)" },
+    Scale { value: 4.0, label: "4x (2560x2112)" },
+    Scale { value: 6.0, label: "6x (3840x3168)" },
+    Scale { value: 8.0, label: "8x (5120x4224)" },
+];
