@@ -1802,28 +1802,24 @@ void DrawStartupScreen() {
                                         ImGuiWindowFlags_NoBringToFrontOnFocus;
     if (ImGui::Begin("Wiicompiled Startup", nullptr, kFlags)) {
         ImGui::SetWindowFontScale(1.25f);
-        constexpr const char* kTitle = "WiiCompiled";
-        const ImVec2 titleSize = ImGui::CalcTextSize(kTitle);
-        const float titleX = std::max(0.0f, (viewport->Size.x - titleSize.x) * 0.5f);
+        const char* title = RuntimeConfigFile::WindowTitle();
+        const ImVec2 titleSize = ImGui::CalcTextSize(title);
         const float startY = std::max(0.0f, (viewport->Size.y - titleSize.y) * 0.5f);
-        ImGui::SetCursorPos(ImVec2(titleX, startY));
-        ImGui::TextUnformatted(kTitle);
-        float nextY = startY + titleSize.y + 12.0f;
-        if (g_bootShaderNotice && !g_bootShadersReady.load(std::memory_order_relaxed)) {
-            ImGui::SetWindowFontScale(0.9f);
-            char line[96];
-            std::snprintf(line, sizeof(line), "Compiling shaders, please hold on: %u remaining",
-                          aurora_get_queued_pipeline_count());
-            const float lineX = std::max(0.0f, (viewport->Size.x - ImGui::CalcTextSize(line).x) * 0.5f);
-            ImGui::SetCursorPos(ImVec2(lineX, startY + titleSize.y * 1.8f));
-            ImGui::TextUnformatted(line);
-            nextY = ImGui::GetCursorPosY() + 4.0f;
-        }
-        constexpr const char* kHint = "Press F10 to open settings";
-        ImGui::SetWindowFontScale(0.8f);
-        const ImVec2 hintSize = ImGui::CalcTextSize(kHint);
-        ImGui::SetCursorPos(ImVec2(std::max(0.0f, (viewport->Size.x - hintSize.x) * 0.5f), nextY));
-        ImGui::TextUnformatted(kHint);
+        ImGui::SetCursorPos(ImVec2(std::max(0.0f, (viewport->Size.x - titleSize.x) * 0.5f), startY));
+        ImGui::TextUnformatted(title);
+        static uint32_t peak = 0;
+        const uint32_t queued = aurora_get_queued_pipeline_count();
+        peak = std::max(peak, queued);
+        ImGui::SetWindowFontScale(0.9f);
+        char line[64];
+        std::snprintf(line, sizeof(line), "Compiling shaders (%u left)", queued);
+        ImGui::SetCursorPos(ImVec2(std::max(0.0f, (viewport->Size.x - ImGui::CalcTextSize(line).x) * 0.5f),
+                                   startY + titleSize.y * 1.8f));
+        ImGui::TextUnformatted(line);
+        const float barWidth = std::min(360.0f, viewport->Size.x * 0.6f);
+        ImGui::SetCursorPos(ImVec2((viewport->Size.x - barWidth) * 0.5f, ImGui::GetCursorPosY() + 8.0f));
+        ImGui::ProgressBar(peak ? 1.0f - static_cast<float>(queued) / static_cast<float>(peak) : 0.0f,
+                           ImVec2(barWidth, 6.0f), "");
     }
     ImGui::End();
     ImGui::PopStyleVar();
@@ -1839,9 +1835,13 @@ void UpdateBootShaderState() {
         g_bootShaderWaitStart = now;
     }
     const uint32_t queued = aurora_get_queued_pipeline_count();
+    static uint32_t peak = 0;
+    peak = std::max(peak, queued);
     g_bootShaderNotice |= queued > kBootShaderNoticeThreshold;
     if (queued == 0 || now - g_bootShaderWaitStart > kBootShaderWaitLimit) {
         g_bootShadersReady.store(true, std::memory_order_release);
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - g_bootShaderWaitStart).count();
+        RT_LOG(RT_TAG_RUNTIME) << "boot shaders: " << peak << " queued at most, ready after " << ms << " ms" << std::endl;
     }
 }
 
@@ -2145,8 +2145,8 @@ void Draw() noexcept {
 }
 
 bool StartupScreenVisible() noexcept {
-    // splash removed
-    return false;
+    static const bool precompile = RuntimeConfigFile::PrecompileShaders(false);
+    return precompile && !g_bootShadersReady.load(std::memory_order_acquire);
 }
 
 void NotifyStrapInputAccepted() noexcept {

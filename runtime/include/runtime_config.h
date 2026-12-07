@@ -37,6 +37,7 @@
 struct RuntimeUserConfig {
     std::optional<bool> widescreen;
     std::optional<std::string> windowTitle;
+    std::optional<bool> precompileShaders;
     std::optional<bool> forceAspect;
     bool legacyForceAspect = false;
     std::optional<int32_t> windowPosX;
@@ -448,6 +449,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
 
     config.widescreen = FindConfigValue<bool>(document, "video", "widescreen");
     config.windowTitle = FindConfigValue<std::string>(document, "video", "window_title");
+    config.precompileShaders = FindConfigValue<bool>(document, "video", "precompile_shaders");
     config.forceAspect = FindConfigValue<bool>(document, "video", "force_aspect");
     if (!config.forceAspect) {
         // Legacy key; it always forced a 16:9 game.
@@ -884,6 +886,10 @@ inline bool SetAudioMixWorker(bool value) {
 inline bool SetAttenuateMusicWhenMediaPlays(bool value) {
     Mutable().attenuateMusicWhenMediaPlays = value;
     return WriteSetting("audio", "attenuate_music_when_media_plays", value ? "true" : "false");
+}
+
+inline bool PrecompileShaders(bool fallback = false) {
+    return Get().precompileShaders.value_or(fallback);
 }
 
 inline const char* WindowTitle() {
