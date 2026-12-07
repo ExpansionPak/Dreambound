@@ -428,8 +428,20 @@ extern "C" int32_t NANDMove_HLE(uint32_t srcPathPtr, uint32_t dstPathPtr) {
     if (!IsDirectory(dstDirectoryHost)) {
         return NAND_RESULT_NOEXISTS;
     }
-    if (PathExists(dstHost)) {
-        return NAND_RESULT_EXISTS;
+    const bool replacing = PathExists(dstHost);
+    if (replacing) {
+        if (IsDirectory(srcHost) != IsDirectory(dstHost)) {
+            return NAND_RESULT_INVALID;
+        }
+        if (IsDirectory(dstHost)) {
+            std::error_code removeEc;
+            std::filesystem::remove_all(dstHost, removeEc);
+            if (removeEc) {
+                LogNandError("NANDMove", "failed to replace '%s': %s",
+                             HostPathText(dstHost).c_str(), removeEc.message().c_str());
+                return NAND_RESULT_UNKNOWN;
+            }
+        }
     }
 
     std::error_code ec;
@@ -500,6 +512,8 @@ extern "C" int32_t NANDMove_HLE(uint32_t srcPathPtr, uint32_t dstPathPtr) {
         std::error_code publishEc;
         if (sourceIsDirectory) {
             RenameNoReplace(tempHost, dstHost, publishEc);
+        } else if (replacing) {
+            std::filesystem::rename(tempHost, dstHost, publishEc);
         } else {
             // link(2) and CreateHardLink do not replace an existing destination,
             // unlike rename(2) on POSIX. Both paths are already on the target
@@ -528,7 +542,7 @@ extern "C" int32_t NANDMove_HLE(uint32_t srcPathPtr, uint32_t dstPathPtr) {
         // provide crash-atomicity, so this is best effort.
         LogNandError("NANDMove", "copy succeeded but source removal failed: %s",
                      removeEc.message().c_str());
-        if (sourceIsDirectory) {
+        if (sourceIsDirectory || replacing) {
             // remove_all may have removed only part of a directory tree. Keep
             // the complete published copy rather than rolling it back to a
             // partially deleted source.
