@@ -7,4 +7,7 @@ namespace Mods {
 // after registry finalize, before boot
 void LoadEnabled();
 
+// textures/ of each mod, after aurora_initialize
+void LoadTextures();
+
 } // namespace Mods

@@ -12,6 +12,8 @@
 #include "wc_mod_api.h"
 
 #include <SDL3/SDL_messagebox.h>
+#include <dolphin/gx/GXStruct.h>
+#include <aurora/texture.hpp>
 #include <toml.hpp>
 
 #include <algorithm>
@@ -340,6 +342,8 @@ std::vector<Mod> ActiveMods(const fs::path& dir, const std::string& game) {
     return active;
 }
 
+std::vector<fs::path> g_textureRoots;
+
 } // namespace
 
 void LoadEnabled() {
@@ -375,10 +379,24 @@ void LoadEnabled() {
     }
 
     for (const Mod& mod : active) {
+        if (fs::is_directory(mod.root / "textures", ec)) {
+            g_textureRoots.push_back(mod.root / "textures");
+        }
+    }
+
+    for (const Mod& mod : active) {
         RT_LOGF(RT_TAG_MOD, "%s %s loaded\n", mod.id.c_str(), mod.version.c_str());
         if (!mod.code.empty()) {
             LoadCode(mod);
         }
+    }
+}
+
+// last mod wins, user texture_replacements beats all mods
+void LoadTextures() {
+    const auto count = static_cast<int32_t>(g_textureRoots.size());
+    for (int32_t i = 0; i < count; ++i) {
+        aurora::texture::load_replacement_directory(g_textureRoots[i], {.priority = i - count});
     }
 }
 

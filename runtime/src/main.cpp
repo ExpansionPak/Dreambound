@@ -1500,6 +1500,7 @@ int RuntimeMain(int argc, char** argv) {
             throw std::runtime_error(auroraInfo.initializationError != nullptr
                 ? auroraInfo.initializationError : "No supported graphics backend is available");
         }
+        Mods::LoadTextures();
         if (displayMode == "exclusive") {
             aurora_set_display_mode(AURORA_DISPLAY_MODE_EXCLUSIVE);
         }
