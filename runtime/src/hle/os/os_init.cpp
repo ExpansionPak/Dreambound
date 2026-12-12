@@ -1,5 +1,6 @@
 // Boot/init hooks, OSFatal, and assorted hardware-init stubs.
 
+#include "guest_clock.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -89,7 +90,7 @@ extern "C" void GKI_delay_HLE_801301b4(CpuContext* ctx)
     // module answers through IPC interrupts and the 2 ms BTU alarm. Service both
     // here and let the wall clock advance.
     OS_HLE_ProcessAlarms(32);
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    GuestClock::Sleep(std::chrono::milliseconds(1));
 }
 
 PPC_NATIVE_OVERRIDE_VOID(801301B4, GKI_delay_HLE_801301b4, (CpuContext* ctx), (ctx));

@@ -1,4 +1,5 @@
 #include "savestate.h"
+#include "guest_clock.h"
 #include "memory.h"
 #include "guest_interrupt_context.h"
 #include "hle_stubs.h"
@@ -466,7 +467,7 @@ void Audio_HLE_Tick(CpuContext* ctx, uint32_t deltaMicros)
     while (true) {
         // A block due while the previous mix is still running would block on it; leave it for the
         // next service point unless the backlog is getting long.
-        const bool deferWhileMixing = AxDspHle::MixWorkerBusy();
+        const bool deferWhileMixing = !GuestClock::Deterministic() && AxDspHle::MixWorkerBusy();
         // Claim the block in one critical section; sample-then-consume separately gains
         // nothing since the callback below (the only reentrancy point) runs mutex-released.
         {
@@ -556,12 +557,15 @@ namespace {
 int64_t ConsumeAudioPollDeltaMicros()
 {
     using Clock = std::chrono::steady_clock;
-    static thread_local Clock::time_point lastPoll = Clock::now();
+    Clock::time_point& lastPoll = g_lastAudioPoll;
+    if (lastPoll == Clock::time_point{}) {
+        lastPoll = GuestClock::Now();
+    }
 
     // Cap the catch-up interval (kMaxCatchUp); backlog drains via kMaxBlocksPerTick per pass.
     // Never return early on a zero delta: two scheduler passes can land in the same
     // microsecond and the backlog still needs servicing.
-    const Clock::time_point now = Clock::now();
+    const Clock::time_point now = GuestClock::Now();
     const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(now - lastPoll);
     if (elapsed.count() < 0 || elapsed > kMaxCatchUp) {
         lastPoll = now;

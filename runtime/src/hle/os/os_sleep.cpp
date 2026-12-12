@@ -1,5 +1,6 @@
 // OSSleepTicks / OSSleepThread parking plus the host-side sleep-timer table.
 
+#include "guest_clock.h"
 #include "savestate.h"
 #include <algorithm>
 #include <atomic>
@@ -95,7 +96,7 @@ void ScheduleSleepTimer(uint32_t threadPtr, uint64_t ticks)
     using Clock = std::chrono::steady_clock;
 
     const auto duration = TimeBaseContract::TicksToDuration(ticks);
-    const auto deadline = Clock::now() + duration;
+    const auto deadline = GuestClock::Now() + duration;
 
     std::lock_guard<std::mutex> lock(gSleepTimerMutex);
     std::erase_if(gSleepTimers, [threadPtr](const SleepTimerEntry& entry) {
@@ -119,7 +120,7 @@ bool ProcessSleepTimers(CpuContext* cpu)
     bool processedAny = false;
     constexpr size_t kMaxTimersPerCall = 64;
     size_t processedCount = 0;
-    const auto now = Clock::now();
+    const auto now = GuestClock::Now();
     while (processedCount < kMaxTimersPerCall) {
         SleepTimerEntry timer{0, {}};
         bool found = false;
@@ -193,6 +194,7 @@ bool ProcessSleepTimers(CpuContext* cpu)
     static std::atomic<Clock::rep> strandScanDueAt{0};
     auto strandScanClaim = strandScanDueAt.load(std::memory_order_relaxed);
     const bool runStrandReconciler =
+        !GuestClock::Deterministic() &&
         now.time_since_epoch().count() >= strandScanClaim &&
         strandScanDueAt.compare_exchange_strong(
             strandScanClaim,

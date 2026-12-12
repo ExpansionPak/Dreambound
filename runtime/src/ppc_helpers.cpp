@@ -1,3 +1,4 @@
+#include "guest_clock.h"
 #include <atomic>
 #include "ppc_runtime.h"
 // ppc_runtime.h re-exports the rest of the ISA package; the CR tier is pulled in
@@ -60,6 +61,11 @@ constexpr int64_t DaysFromCivil(int64_t y, unsigned m, unsigned d)
 // The Wii RTC holds local time; the OS counts ticks from 2000-01-01.
 uint64_t InitialTimeBase()
 {
+    // det: every peer boots on the same date
+    if (GuestClock::Deterministic()) {
+        constexpr int64_t kDays = DaysFromCivil(2026, 1, 1) - DaysFromCivil(2000, 1, 1);
+        return static_cast<uint64_t>(kDays * 86400 + 12 * 3600) * TimeBaseContract::kTicksPerSecond;
+    }
     const std::time_t now = std::time(nullptr);
     std::tm local{};
 #if defined(_WIN32)
@@ -86,6 +92,12 @@ uint64_t g_timeBaseOrigin = InitialTimeBase();
 std::atomic<int64_t> g_timeBaseShift{0};
 
 uint64_t GetTimeBase() {
+    if (GuestClock::Deterministic()) {
+        const uint64_t ns = GuestClock::ElapsedNs();
+        GuestClock::Nudge();
+        return g_timeBaseOrigin + TimeBaseContract::NanosecondsToTicks(ns) +
+               static_cast<uint64_t>(g_timeBaseShift.load(std::memory_order_relaxed));
+    }
     const auto elapsed = std::chrono::steady_clock::now() - g_timeBaseStart;
     const auto nanoseconds =
         std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
@@ -983,4 +995,10 @@ uint64_t Savestate_ReadTimeBase() { return GetTimeBase(); }
 void Savestate_SetTimeBase(uint64_t value) {
     const int64_t delta = static_cast<int64_t>(value - GetTimeBase());
     g_timeBaseShift.fetch_add(delta, std::memory_order_relaxed);
+}
+
+// det enabled by a mod
+void TimeBase_ResetOrigin()
+{
+    g_timeBaseOrigin = InitialTimeBase();
 }

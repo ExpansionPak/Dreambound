@@ -11,6 +11,7 @@
 #include "perf_stats.h"
 #include "late_tick_start.h"
 #include "savestate.h"
+#include "guest_clock.h"
 
 #include <dolphin/vi.h>
 
@@ -103,7 +104,7 @@ struct ViState {
     uint32_t xfbWidth = 640;
     uint32_t xfbHeight = 480;
     bool fieldOdd = false;
-    Clock::time_point lastRetrace = Clock::now();
+    Clock::time_point lastRetrace{};
     std::chrono::microseconds retraceInterval{16666us}; // ~60 Hz
     bool hasValidXfb = false; // True once we've received at least one GXCopyDisp
     uint32_t readyXfb = 0;    // XFB address from the most recent GXCopyDisp
@@ -269,7 +270,7 @@ void EnsureInitializedLocked() {
     }
     g_vi.initialized = true;
     g_vi.retraceInterval = IntervalForFormat(g_vi.tvFormat);
-    g_vi.lastRetrace = Clock::now();
+    g_vi.lastRetrace = GuestClock::Now();
     WriteGuestStateLocked();
 }
 
@@ -326,6 +327,9 @@ void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool servic
         }
         
         g_vi.retraceCount++;
+        if (GuestClock::Deterministic() && (g_vi.retraceCount < 5 || g_vi.retraceCount % 300 == 0)) {
+            std::fprintf(stderr, "[detclock] retrace %u\n", g_vi.retraceCount);
+        }
         g_vi.fieldOdd = !g_vi.fieldOdd;
         g_vi.currentFrameBuffer = g_vi.nextFrameBuffer;
         currentFb = g_vi.currentFrameBuffer;
@@ -410,7 +414,7 @@ bool AdvanceDueRetraces(CpuContext* ctx, int maxToProcess, bool serviceAurora)
 
     for (int catchUpCount = 0; catchUpCount < maxToProcess; ++catchUpCount) {
         Clock::time_point target;
-        auto now = Clock::now();
+        auto now = GuestClock::Now();
         {
             std::lock_guard<std::mutex> lock(g_viMutex);
             if (!g_vi.initialized) {
@@ -488,7 +492,7 @@ void VI_HLE_WaitForNextRetracePoll() {
         retraceDeadline = g_vi.lastRetrace + g_vi.retraceInterval;
     }
 
-    const auto now = Clock::now();
+    const auto now = GuestClock::Now();
     if (now >= retraceDeadline) {
         return;
     }
@@ -496,7 +500,7 @@ void VI_HLE_WaitForNextRetracePoll() {
     // deadline is farther away. The high-resolution wait removes the 1 ms
     // scheduler overshoot when retrace is the next event.
     const bool retraceIsNext = retraceDeadline <= now + 1ms;
-    SleepPreciselyUntil(retraceIsNext ? retraceDeadline : now + 1ms, retraceIsNext,
+    SleepPreciselyUntil(GuestClock::Advance(retraceIsNext ? retraceDeadline : now + 1ms), retraceIsNext,
                         kFinalSpinWindow);
 }
 
@@ -608,6 +612,9 @@ void VI_HLE_NoteGuestWait() {
 }
 
 void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
+    if (GuestClock::Deterministic()) {
+        paceToRetrace = false;
+    }
     if (s_presentSequenceActive.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
@@ -1002,7 +1009,7 @@ extern "C" void VIGetCurrentLine_HLE_801bac48(CpuContext* ctx)
         interval = g_vi.retraceInterval;
         last = g_vi.lastRetrace;
     }
-    const auto now = Clock::now();
+    const auto now = GuestClock::Now();
     const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(now - last);
     uint32_t line = 0;
     if (interval.count() > 0 && height > 0) {
@@ -1051,9 +1058,9 @@ extern "C" void VIWaitForRetrace_HLE_801b99ec(CpuContext* ctx)
             target = g_vi.lastRetrace + interval;
         }
 
-        const auto now = Clock::now();
+        const auto now = GuestClock::Now();
         if (now < target) {
-            SleepPreciselyUntil(target, true);
+            SleepPreciselyUntil(GuestClock::Advance(target), true);
         }
         AdvanceRetrace(cpu, target, true);
     }

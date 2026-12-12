@@ -1,3 +1,4 @@
+#include "guest_clock.h"
 #include "hle_stubs.h"
 #include "memory.h"
 #include "hle/controller_status_contract.h"
@@ -115,6 +116,20 @@ extern "C" uint32_t PAD__Read_HLE(uint32_t statusPtr)
     }
 
     PADStatus statuses[PAD_CHANMAX]{};
+    if (GuestClock::Deterministic()) {
+        // remotes only, no live gc pads
+        for (PADStatus& status : statuses) {
+            status.err = PAD_ERR_NO_CONTROLLER;
+        }
+        try {
+            for (uint32_t i = 0; i < PAD_CHANMAX; ++i) {
+                WritePadStatus(statusPtr + static_cast<uint32_t>(i * PadStatusContract::kGuestStatusSize),
+                               statuses[i]);
+            }
+        } catch (const Memory::AccessViolation&) {
+        }
+        return 0;
+    }
     uint32_t rumbleMask = PADRead(statuses);
 
     FillTriggersHeldByButtons(statuses);

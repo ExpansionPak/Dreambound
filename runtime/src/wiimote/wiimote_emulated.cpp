@@ -1,6 +1,8 @@
 // emulated wii remote
 
 #include "savestate.h"
+#include "frame_input.h"
+#include "guest_clock.h"
 #include "wiimote_emulated.h"
 
 #include "guest_abi/guest_region.h"
@@ -69,7 +71,7 @@ bool PadPresent(size_t slot) {
 }
 
 // classic controller patch layout
-Input ReadHostInput(size_t slot) {
+Input SampleHostInput(size_t slot) {
     Input in;
     if (InputBindings::InputBlocked()) return in;
     PADStatus pads[PAD_CHANMAX];
@@ -115,6 +117,20 @@ Input ReadHostInput(size_t slot) {
     return in;
 }
 
+FrameInput::Input g_latched[FrameInput::kSlots]{};
+
+Input ReadHostInput(size_t slot) {
+    if (!GuestClock::Deterministic()) return SampleHostInput(slot);
+    const FrameInput::Input& f = g_latched[slot];
+    Input in;
+    in.buttons = f.buttons;
+    in.shake = f.shake != 0;
+    in.pointer = f.pointer != 0;
+    in.pointerX = f.pointerX;
+    in.pointerY = f.pointerY;
+    return in;
+}
+
 uint8_t Checksum(const uint8_t* d, size_t n) {
     unsigned s = 0x55;
     for (size_t i = 0; i < n; ++i) s += d[i];
@@ -138,7 +154,10 @@ public:
     }
 
     // slot 0 always has the keyboard
-    bool Present() const { return m_slot == 0 || PadPresent(m_slot); }
+    bool Present() const {
+        if (GuestClock::Deterministic()) return g_latched[m_slot].present != 0;
+        return m_slot == 0 || PadPresent(m_slot);
+    }
 
     bool Attached() const { return !m_asleep && Present(); }
 
@@ -203,7 +222,7 @@ public:
         std::lock_guard<std::mutex> lock(m_mutex);
         if (!m_pending.empty()) { out = std::move(m_pending.front()); m_pending.pop_front(); return true; }
         if (!m_linked) return false;
-        const auto now = Clock::now();
+        const auto now = GuestClock::Now();
         const Input in = ReadHostInput(m_slot);
         // button changes skip the interval
         if (in.buttons == m_lastButtons && !m_resend && now - m_lastSent < kReportInterval) return false;
@@ -500,3 +519,26 @@ const char* CompositeHost::DeviceName(size_t slot) const {
 }
 
 } // namespace Wiimote
+
+namespace FrameInput {
+
+void Latch() {
+    for (size_t slot = 0; slot < kSlots; ++slot) {
+        const Wiimote::Input in = Wiimote::SampleHostInput(slot);
+        Input& f = Wiimote::g_latched[slot];
+        f.buttons = in.buttons;
+        f.present = (slot == 0 || Wiimote::PadPresent(slot)) ? 1 : 0;
+        f.shake = in.shake ? 1 : 0;
+        f.pointer = in.pointer ? 1 : 0;
+        f.pointerX = static_cast<int16_t>(in.pointerX);
+        f.pointerY = static_cast<int16_t>(in.pointerY);
+    }
+}
+
+Input Get(size_t slot) { return slot < kSlots ? Wiimote::g_latched[slot] : Input{}; }
+
+void Set(size_t slot, const Input& in) {
+    if (slot < kSlots) Wiimote::g_latched[slot] = in;
+}
+
+} // namespace FrameInput

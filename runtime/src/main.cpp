@@ -1,3 +1,4 @@
+#include "guest_clock.h"
 #include "savestate.h"
 #include <algorithm>
 #include <atomic>
@@ -113,7 +114,7 @@ void ServiceGuestTimingDuringAuroraFrameWait() {
     // processor and the GX worker. The pumps below run guest callbacks on the guest stack and
     // touch the alarm queue and other single-threaded guest state, so only the guest thread may
     // run them.
-    if (!t_runningGuest) {
+    if (!t_runningGuest || GuestClock::Deterministic()) {
         return;
     }
     // Aurora can block inside FIFO drains before control returns to GX HLE, for as long as a

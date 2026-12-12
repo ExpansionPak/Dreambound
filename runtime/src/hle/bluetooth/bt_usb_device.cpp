@@ -1,4 +1,5 @@
 #include "savestate.h"
+#include "guest_clock.h"
 #include "hle/bluetooth_hle.h"
 
 #include "bluetooth/bt_controller.h"
@@ -60,7 +61,7 @@ Device& Dev() {
 
 uint64_t NowUs() {
     using namespace std::chrono;
-    return static_cast<uint64_t>(duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count());
+    return static_cast<uint64_t>(duration_cast<microseconds>(GuestClock::Now().time_since_epoch()).count());
 }
 
 Bluetooth::Controller& ControllerFor(Device& device) {

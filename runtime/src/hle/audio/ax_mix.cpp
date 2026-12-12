@@ -28,7 +28,9 @@
 #include <mutex>
 #include <string>
 #include <thread>
+
 #include "savestate.h"
+#include "guest_clock.h"
 
 namespace AxDspHle {
 namespace {
@@ -405,7 +407,7 @@ private:
             PushMail(kDspSync);
         }
 
-        const bool deferred = m_mixWorkerEnabled && EnsureMixWorker();
+        const bool deferred = m_mixWorkerEnabled && !GuestClock::Deterministic() && EnsureMixWorker();
         m_deferredAux = deferred;
         m_auxInCount = 0;
         if (deferred) {
