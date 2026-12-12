@@ -1,5 +1,6 @@
 // Interrupt masking/dispatch plus the EXI/IPC hardware stubs that hang off it.
 
+#include "savestate.h"
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -20,6 +21,24 @@ extern "C" uint32_t SetInterruptMask_801a66e0(uint32_t mask, uint32_t enable);
 namespace OsHleInternal {
 std::atomic<bool> g_interrupts_enabled{true};
 std::atomic<uint32_t> g_interrupt_mask{0};
+
+namespace {
+void SaveInterrupts(Savestate::Writer& w)
+{
+    w.Pod(g_interrupts_enabled.load());
+    w.Pod(g_interrupt_mask.load());
+}
+void LoadInterrupts(Savestate::Reader& r)
+{
+    bool enabled = true;
+    uint32_t mask = 0;
+    if (r.Pod(enabled) && r.Pod(mask)) {
+        g_interrupts_enabled.store(enabled);
+        g_interrupt_mask.store(mask);
+    }
+}
+} // namespace
+SAVESTATE_SECTION(interrupts, SaveInterrupts, LoadInterrupts);
 } // namespace OsHleInternal
 
 namespace {

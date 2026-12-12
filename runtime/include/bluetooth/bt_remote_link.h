@@ -4,6 +4,7 @@
 // L2CAP channels (SDP, HID control, HID interrupt) and the HID transaction layer
 // that carries the physical remote's reports.
 
+#include "savestate.h"
 #include "bluetooth/bt_controller.h"
 
 #include <cstddef>
@@ -46,6 +47,9 @@ public:
 
     Baseband BasebandState() const { return m_baseband; }
     LinkState State() const { return m_state; }
+
+    void SaveState(Savestate::Writer& w) const;
+    void LoadState(Savestate::Reader& r);
 
 private:
     struct Channel {

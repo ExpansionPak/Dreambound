@@ -6,6 +6,7 @@
 // physical remote on the PC (see RemoteHost), whose HID reports are passed
 // through unchanged. Pure host code: no guest memory, so it is unit-testable.
 
+#include "savestate.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -84,6 +85,9 @@ public:
     static BdAddr LocalAddress();
     static BdAddr RemoteAddress(size_t slot);
     static uint16_t ConnectionHandle(size_t slot);
+
+    void SaveState(Savestate::Writer& w) const;
+    void LoadState(Savestate::Reader& r);
 
     // Used by RemoteLink.
     void QueueEvent(std::vector<uint8_t> event);

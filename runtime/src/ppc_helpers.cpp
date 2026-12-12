@@ -1,3 +1,4 @@
+#include <atomic>
 #include "ppc_runtime.h"
 // ppc_runtime.h re-exports the rest of the ISA package; the CR tier is pulled in
 // by abi_bridge.h for generated code, so this TU asks for it directly.
@@ -80,13 +81,16 @@ uint64_t InitialTimeBase()
     return static_cast<uint64_t>(seconds) * TimeBaseContract::kTicksPerSecond;
 }
 
-const uint64_t g_timeBaseOrigin = InitialTimeBase();
+uint64_t g_timeBaseOrigin = InitialTimeBase();
+
+std::atomic<int64_t> g_timeBaseShift{0};
 
 uint64_t GetTimeBase() {
     const auto elapsed = std::chrono::steady_clock::now() - g_timeBaseStart;
     const auto nanoseconds =
         std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
-    return g_timeBaseOrigin + TimeBaseContract::NanosecondsToTicks(static_cast<uint64_t>(nanoseconds));
+    return g_timeBaseOrigin + TimeBaseContract::NanosecondsToTicks(static_cast<uint64_t>(nanoseconds)) +
+           static_cast<uint64_t>(g_timeBaseShift.load(std::memory_order_relaxed));
 }
 
 constexpr uint32_t kFpscrFx = 1u << 31;
@@ -972,4 +976,11 @@ extern "C" double PPC_PsNabs(double value)
 extern "C" double PPC_PsMr(double value)
 {
     return value;
+}
+
+// savestates
+uint64_t Savestate_ReadTimeBase() { return GetTimeBase(); }
+void Savestate_SetTimeBase(uint64_t value) {
+    const int64_t delta = static_cast<int64_t>(value - GetTimeBase());
+    g_timeBaseShift.fetch_add(delta, std::memory_order_relaxed);
 }

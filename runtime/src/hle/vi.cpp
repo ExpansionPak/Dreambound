@@ -10,6 +10,7 @@
 #include "runtime_log.h"
 #include "perf_stats.h"
 #include "late_tick_start.h"
+#include "savestate.h"
 
 #include <dolphin/vi.h>
 
@@ -132,6 +133,27 @@ struct ViState {
 
 std::mutex g_viMutex;
 ViState g_vi;
+
+void SaveVi(Savestate::Writer& w)
+{
+    std::lock_guard<std::mutex> lock(g_viMutex);
+    w.Pod(g_vi);
+}
+
+void LoadVi(Savestate::Reader& r)
+{
+    ViState loaded;
+    if (!r.Pod(loaded)) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_viMutex);
+    // keep presentation plumbing
+    loaded.hasValidXfb = g_vi.hasValidXfb;
+    loaded.readyXfb = g_vi.readyXfb;
+    loaded.lastRetrace += std::chrono::nanoseconds(r.ClockShift());
+    g_vi = loaded;
+}
+SAVESTATE_SECTION(vi, SaveVi, LoadVi);
 
 
 // Guest-side state addresses used by the SDK's VI globals.
@@ -993,6 +1015,7 @@ PPC_NATIVE_OVERRIDE_VOID(801BAC48, VIGetCurrentLine_HLE_801bac48, (CpuContext* c
 
 extern "C" void VIWaitForRetrace_HLE_801b99ec(CpuContext* ctx)
 {
+    Savestate::FrameBoundary();
     CpuContext* cpu = ctx ? ctx : &GetPersistentCpuContext();
     
     if (Fiber::GuestFiberManager::IsInitialized()) {

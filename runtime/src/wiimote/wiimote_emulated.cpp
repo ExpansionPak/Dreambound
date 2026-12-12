@@ -1,5 +1,6 @@
 // emulated wii remote
 
+#include "savestate.h"
 #include "wiimote_emulated.h"
 
 #include "guest_abi/guest_region.h"
@@ -345,6 +346,47 @@ private:
         return r;
     }
 
+public:
+    void SaveState(Savestate::Writer& w) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        w.Pod(static_cast<uint32_t>(m_pending.size()));
+        for (const Report& r : m_pending) w.Vec(r);
+        w.Pod(m_eeprom); w.Pod(m_regSpeaker); w.Pod(m_regIr);
+        w.Pod(m_mode); w.Pod(m_leds); w.Pod(m_continuous); w.Pod(m_ir); w.Pod(m_speaker);
+        w.Pod(m_rumble); w.Pod(m_linked); w.Pod(m_asleep); w.Pod(m_wake); w.Pod(m_wasPresent);
+        w.Pod(m_lastButtons); w.Pod(m_resend); w.Pod(m_shakeTick); w.Pod(m_lastSent);
+    }
+
+    void LoadState(Savestate::Reader& r) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        uint32_t count = 0;
+        r.Pod(count);
+        m_pending.clear();
+        for (uint32_t i = 0; i < count && r.Ok(); ++i) {
+            Report report;
+            r.Vec(report);
+            m_pending.push_back(std::move(report));
+        }
+        r.Pod(m_eeprom); r.Pod(m_regSpeaker); r.Pod(m_regIr);
+        r.Pod(m_mode); r.Pod(m_leds); r.Pod(m_continuous); r.Pod(m_ir); r.Pod(m_speaker);
+        bool rumble = false;
+        uint16_t lastButtons = 0;
+        bool resend = false;
+        Clock::time_point lastSent{};
+        r.Pod(rumble); r.Pod(m_linked); r.Pod(m_asleep); r.Pod(m_wake); r.Pod(m_wasPresent);
+        r.Pod(lastButtons); r.Pod(resend); r.Pod(m_shakeTick); r.Pod(lastSent);
+        SetRumble(rumble);
+        if (GuestClock::Deterministic()) {
+            m_lastButtons = lastButtons;
+            m_resend = resend;
+            m_lastSent = lastSent + std::chrono::nanoseconds(r.ClockShift());
+        } else {
+            // live pad: resync buttons
+            m_resend = true;
+        }
+    }
+
+private:
     const size_t m_slot;
     std::mutex m_mutex;
     std::deque<Report> m_pending;
@@ -372,6 +414,15 @@ EmulatedRemote& Emu(size_t slot) {
                                               new EmulatedRemote(2), new EmulatedRemote(3)};
     return *remotes[slot];
 }
+
+void SaveRemotes(Savestate::Writer& w) {
+    for (size_t i = 0; i < kSlots; ++i) Emu(i).SaveState(w);
+}
+
+void LoadRemotes(Savestate::Reader& r) {
+    for (size_t i = 0; i < kSlots; ++i) Emu(i).LoadState(r);
+}
+SAVESTATE_SECTION(emulated_remotes, SaveRemotes, LoadRemotes);
 
 // player count for discord
 void PublishPresence() {

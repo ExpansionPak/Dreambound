@@ -948,4 +948,88 @@ void Controller::SendNumberOfCompletedPackets() {
     }
 }
 
+namespace {
+void SaveQueue(Savestate::Writer& w, const std::deque<std::vector<uint8_t>>& queue) {
+    w.Pod(static_cast<uint32_t>(queue.size()));
+    for (const auto& item : queue) {
+        w.Vec(item);
+    }
+}
+
+void LoadQueue(Savestate::Reader& r, std::deque<std::vector<uint8_t>>& queue) {
+    uint32_t count = 0;
+    r.Pod(count);
+    queue.clear();
+    for (uint32_t i = 0; i < count && r.Ok(); ++i) {
+        std::vector<uint8_t> item;
+        r.Vec(item);
+        queue.push_back(std::move(item));
+    }
+}
+} // namespace
+
+void Controller::SaveState(Savestate::Writer& w) const {
+    w.Pod(m_open);
+    w.Pod(m_scanEnable);
+    w.Pod(m_pageTimeoutSlots);
+    w.Pod(m_inquiryMode);
+    w.Pod(m_classOfDevice);
+    w.Pod(m_localName);
+    w.Pod(m_inquiry);
+    w.Pod(m_hostInquiryNotified);
+    w.Vec(m_storedKeys);
+    for (const auto& link : m_links) {
+        link->SaveState(w);
+    }
+    w.Pod(m_completedPackets);
+    for (const Reassembly& part : m_reassembly) {
+        w.Vec(part.frame);
+        w.Pod(static_cast<uint64_t>(part.expected));
+    }
+    w.Pod(m_authPending);
+    w.Pod(static_cast<uint32_t>(m_pending.size()));
+    for (const PendingEvent& pending : m_pending) {
+        w.Pod(pending.dueUs);
+        w.Vec(pending.event);
+    }
+    SaveQueue(w, m_events);
+    SaveQueue(w, m_acl);
+}
+
+void Controller::LoadState(Savestate::Reader& r) {
+    r.Pod(m_open);
+    r.Pod(m_scanEnable);
+    r.Pod(m_pageTimeoutSlots);
+    r.Pod(m_inquiryMode);
+    r.Pod(m_classOfDevice);
+    r.Pod(m_localName);
+    r.Pod(m_inquiry);
+    m_inquiry.endUs = r.ShiftUs(m_inquiry.endUs);
+    r.Pod(m_hostInquiryNotified);
+    r.Vec(m_storedKeys);
+    for (auto& link : m_links) {
+        link->LoadState(r);
+    }
+    r.Pod(m_completedPackets);
+    for (Reassembly& part : m_reassembly) {
+        uint64_t expected = 0;
+        r.Vec(part.frame);
+        r.Pod(expected);
+        part.expected = static_cast<size_t>(expected);
+    }
+    r.Pod(m_authPending);
+    uint32_t count = 0;
+    r.Pod(count);
+    m_pending.clear();
+    for (uint32_t i = 0; i < count && r.Ok(); ++i) {
+        PendingEvent pending;
+        r.Pod(pending.dueUs);
+        pending.dueUs = r.ShiftUs(pending.dueUs);
+        r.Vec(pending.event);
+        m_pending.push_back(std::move(pending));
+    }
+    LoadQueue(r, m_events);
+    LoadQueue(r, m_acl);
+}
+
 } // namespace Bluetooth

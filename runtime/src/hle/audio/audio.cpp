@@ -1,3 +1,4 @@
+#include "savestate.h"
 #include "memory.h"
 #include "guest_interrupt_context.h"
 #include "hle_stubs.h"
@@ -53,6 +54,51 @@ struct AIDmaState {
 };
 
 AIDmaState g_ai{};
+// guest thread only
+std::chrono::steady_clock::time_point g_lastAudioPoll{};
+
+struct AIDmaFields {
+    uint32_t startAddr, registerStartAddr, length, callback, sampleRate, bytesLeft;
+    double accumulatorSeconds;
+    bool enabled, tickActive;
+};
+
+void SaveAi(Savestate::Writer& w)
+{
+    std::lock_guard<std::mutex> lock(g_ai.mutex);
+    AIDmaFields f;
+    std::memset(&f, 0, sizeof(f));
+    f = {g_ai.startAddr, g_ai.registerStartAddr, g_ai.length, g_ai.callback, g_ai.sampleRate,
+         g_ai.bytesLeft, g_ai.accumulatorSeconds, g_ai.enabled, g_ai.tickActive};
+    w.Raw(&f.startAddr, sizeof(uint32_t) * 6);
+    w.Pod(f.accumulatorSeconds);
+    w.Pod(f.enabled);
+    w.Pod(f.tickActive);
+    w.Pod(g_lastAudioPoll);
+}
+
+void LoadAi(Savestate::Reader& r)
+{
+    AIDmaFields f{};
+    if (!r.Raw(&f.startAddr, sizeof(uint32_t) * 6) || !r.Pod(f.accumulatorSeconds) || !r.Pod(f.enabled) ||
+        !r.Pod(f.tickActive)) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_ai.mutex);
+    g_ai.startAddr = f.startAddr;
+    g_ai.registerStartAddr = f.registerStartAddr;
+    g_ai.length = f.length;
+    g_ai.callback = f.callback;
+    g_ai.sampleRate = f.sampleRate;
+    g_ai.bytesLeft = f.bytesLeft;
+    g_ai.accumulatorSeconds = f.accumulatorSeconds;
+    g_ai.enabled = f.enabled;
+    g_ai.tickActive = f.tickActive;
+    if (r.Pod(g_lastAudioPoll)) {
+        g_lastAudioPoll += std::chrono::nanoseconds(r.ClockShift());
+    }
+}
+SAVESTATE_SECTION(ai_dma, SaveAi, LoadAi);
 
 // Audio degradation is invisible to the player except as silence, so every
 // notice below reaches stderr unconditionally. The ones that sit on the

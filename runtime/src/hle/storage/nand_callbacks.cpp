@@ -1,3 +1,4 @@
+#include "savestate.h"
 #include "nand_internal.h"
 #include "guest_callback_state.h"
 
@@ -42,6 +43,30 @@ static void DispatchNandCallback(CpuContext* cpu, uint32_t callbackPtr, int32_t 
         InvokeIndirectCpu(callbackPtr, &callbackCpu);
     }
 }
+
+namespace {
+void SaveIosCallbacks(Savestate::Writer& w) {
+    std::lock_guard<std::mutex> lock(g_pendingNandCallbackMutex);
+    w.Pod(static_cast<uint32_t>(g_pendingNandCallbacks.size()));
+    for (const PendingNandCallback& cb : g_pendingNandCallbacks) {
+        w.Pod(cb);
+    }
+}
+
+void LoadIosCallbacks(Savestate::Reader& r) {
+    uint32_t count = 0;
+    r.Pod(count);
+    std::deque<PendingNandCallback> loaded;
+    for (uint32_t i = 0; i < count && r.Ok(); ++i) {
+        PendingNandCallback cb;
+        r.Pod(cb);
+        loaded.push_back(cb);
+    }
+    std::lock_guard<std::mutex> lock(g_pendingNandCallbackMutex);
+    g_pendingNandCallbacks = std::move(loaded);
+}
+} // namespace
+SAVESTATE_SECTION(ios_callbacks, SaveIosCallbacks, LoadIosCallbacks);
 
 void NandQueueIosCallback(uint32_t callbackPtr, int32_t result, uint32_t commandBlock) {
     if (callbackPtr == 0) {

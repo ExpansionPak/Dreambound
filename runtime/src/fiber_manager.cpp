@@ -569,6 +569,39 @@ uint64_t GuestFiberManager::GetThreadGeneration(uint32_t guestThreadAddr) {
     return it->second;
 }
 
+void GuestFiberManager::SwitchHost(void* target) {
+    SwitchKeepingAmbientContext(target);
+}
+
+void GuestFiberManager::CaptureState(State& out) {
+    std::lock_guard<std::mutex> lock(s_mutex);
+    out.fibers.assign(s_fibers.begin(), s_fibers.end());
+    out.generations.assign(s_threadGenerations.begin(), s_threadGenerations.end());
+    out.nextGeneration = s_nextThreadGeneration;
+    out.current = s_currentGuestThread;
+}
+
+bool GuestFiberManager::RestoreState(const State& in) {
+    std::lock_guard<std::mutex> lock(s_mutex);
+    if (in.fibers.size() != s_fibers.size()) {
+        return false;
+    }
+    for (const auto& [addr, gf] : in.fibers) {
+        auto it = s_fibers.find(addr);
+        if (it == s_fibers.end() || it->second.fiber != gf.fiber) {
+            return false;
+        }
+    }
+    for (const auto& [addr, gf] : in.fibers) {
+        s_fibers[addr] = gf;
+    }
+    s_threadGenerations.clear();
+    s_threadGenerations.insert(in.generations.begin(), in.generations.end());
+    s_nextThreadGeneration = in.nextGeneration;
+    s_currentGuestThread = in.current;
+    return true;
+}
+
 bool GuestFiberManager::RegisterMainThreadAsFiber(uint32_t guestThreadAddr, CpuContext* cpu) {
     if (!s_initialized) {
         RT_LOG(RT_TAG_OS) << "RegisterMainThreadAsFiber called before initialization!" << std::endl;

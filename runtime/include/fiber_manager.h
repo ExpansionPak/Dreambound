@@ -6,6 +6,7 @@
 #include <mutex>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32)
@@ -98,6 +99,19 @@ public:
     static bool IsTerminated(uint32_t guestThreadAddr);
     // May be captured before the default thread is registered as a fiber.
     static uint64_t GetThreadGeneration(uint32_t guestThreadAddr);
+
+    // savestates
+    struct State {
+        std::vector<std::pair<uint32_t, GuestFiber>> fibers;
+        std::vector<std::pair<uint32_t, uint64_t>> generations;
+        uint64_t nextGeneration = 0;
+        uint32_t current = 0;
+    };
+    static void CaptureState(State& out);
+    // false if the thread set changed
+    static bool RestoreState(const State& in);
+    static void* SchedulerHandle() { return s_schedulerFiber; }
+    static void SwitchHost(void* target);
 
 private:
     // The fiber entry point wrapper

@@ -17,6 +17,7 @@ extern "C" void* mkw_co_init(void* stackTop, void (*entry)(void*), void* argumen
 #elif defined(__linux__) || (defined(__APPLE__) && defined(__x86_64__))
 #include <libco.h>
 
+#include <cstdint>
 #include <cstdlib>
 #include <unordered_map>
 #else
@@ -71,6 +72,11 @@ void Switch(Handle target)
 {
     SwitchToFiber(target);
 }
+
+bool SupportsSnapshots() { return false; }
+Handle Current() { return nullptr; }
+void SetStackCeiling(Handle, void*) {}
+bool ParkedExtent(Handle, Extent*) { return false; }
 
 #elif defined(__APPLE__) && defined(__aarch64__)
 
@@ -158,6 +164,11 @@ void Switch(Handle target)
     g_current = source;
 }
 
+bool SupportsSnapshots() { return false; }
+Handle Current() { return nullptr; }
+void SetStackCeiling(Handle, void*) {}
+bool ParkedExtent(Handle, Extent*) { return false; }
+
 #elif defined(__linux__) || (defined(__APPLE__) && defined(__x86_64__))
 
 namespace {
@@ -166,6 +177,8 @@ struct Context {
     Entry entry = nullptr;
     void* argument = nullptr;
     bool ownsNative = false;
+    std::size_t size = 0;
+    void* ceiling = nullptr;
 };
 
 thread_local Context* g_current = nullptr;
@@ -224,6 +237,7 @@ Handle Create(std::size_t stackSize, Entry entry, void* argument)
     context->argument = argument;
     context->native = co_create(static_cast<unsigned int>(stackSize), ContextEntry);
     context->ownsNative = context->native != nullptr;
+    context->size = stackSize;
     if (!context->native) {
         delete context;
         return nullptr;
@@ -264,6 +278,43 @@ void Switch(Handle target)
     co_switch(destination->native);
     g_current = source;
 }
+
+// libco amd64: rsp at block[0], stack top at block+size
+#if defined(__x86_64__) && !defined(_WIN32)
+bool SupportsSnapshots() { return true; }
+Handle Current() { return g_current; }
+
+void SetStackCeiling(Handle context, void* ceiling)
+{
+    if (auto* c = static_cast<Context*>(context)) {
+        c->ceiling = ceiling;
+    }
+}
+
+bool ParkedExtent(Handle context, Extent* out)
+{
+    auto* c = static_cast<Context*>(context);
+    if (!c || !out || c == g_current) {
+        return false;
+    }
+    auto* base = static_cast<uint8_t*>(c->native);
+    auto* top = c->ownsNative ? base + c->size : static_cast<uint8_t*>(c->ceiling);
+    auto* sp = *reinterpret_cast<uint8_t**>(base);
+    if (!top || sp >= top || (c->ownsNative && sp < base)) {
+        return false;
+    }
+    out->regs = base;
+    out->regsSize = 64;
+    out->stack = sp;
+    out->stackSize = static_cast<std::size_t>(top - sp);
+    return true;
+}
+#else
+bool SupportsSnapshots() { return false; }
+Handle Current() { return nullptr; }
+void SetStackCeiling(Handle, void*) {}
+bool ParkedExtent(Handle, Extent*) { return false; }
+#endif
 
 #endif
 

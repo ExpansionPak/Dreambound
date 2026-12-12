@@ -1,3 +1,4 @@
+#include "savestate.h"
 #include "hle/bluetooth_hle.h"
 
 #include "bluetooth/bt_controller.h"
@@ -68,6 +69,52 @@ Bluetooth::Controller& ControllerFor(Device& device) {
     }
     return *device.controller;
 }
+
+void SaveBtUsb(Savestate::Writer& w) {
+    Device& device = Dev();
+    w.Pod(device.open);
+    w.Pod(device.eventRead.active);
+    w.Pod(device.eventRead.buffer);
+    w.Pod(device.eventRead.length);
+    w.Pod(device.eventRead.callback);
+    w.Pod(device.eventRead.callbackArg);
+    w.Pod(device.aclRead.active);
+    w.Pod(device.aclRead.buffer);
+    w.Pod(device.aclRead.length);
+    w.Pod(device.aclRead.callback);
+    w.Pod(device.aclRead.callbackArg);
+    w.Pod(device.aclTokens);
+    w.Pod(device.lastRefillUs);
+    w.Pod(device.controller != nullptr);
+    if (device.controller) {
+        device.controller->SaveState(w);
+    }
+}
+
+void LoadBtUsb(Savestate::Reader& r) {
+    Device& device = Dev();
+    bool hasController = false;
+    r.Pod(device.open);
+    r.Pod(device.eventRead.active);
+    r.Pod(device.eventRead.buffer);
+    r.Pod(device.eventRead.length);
+    r.Pod(device.eventRead.callback);
+    r.Pod(device.eventRead.callbackArg);
+    r.Pod(device.aclRead.active);
+    r.Pod(device.aclRead.buffer);
+    r.Pod(device.aclRead.length);
+    r.Pod(device.aclRead.callback);
+    r.Pod(device.aclRead.callbackArg);
+    r.Pod(device.aclTokens);
+    r.Pod(device.lastRefillUs);
+    device.lastRefillUs = r.ShiftUs(device.lastRefillUs);
+    r.Pod(hasController);
+    if (hasController) {
+        ControllerFor(device).LoadState(r);
+    }
+}
+
+SAVESTATE_SECTION(bt_usb, SaveBtUsb, LoadBtUsb);
 
 std::vector<uint8_t> ReadGuest(uint32_t address, uint32_t length) {
     std::vector<uint8_t> data(length);

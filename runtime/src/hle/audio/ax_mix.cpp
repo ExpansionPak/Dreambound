@@ -28,6 +28,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include "savestate.h"
 
 namespace AxDspHle {
 namespace {
@@ -128,6 +129,63 @@ public:
             m_mixIdle.wait(lock, [this] { return !m_mixPending && !m_mixBusy; });
         }
         PublishAuxOutputs();
+    }
+
+    void SaveState(Savestate::Writer& w) {
+        JoinMix();
+        std::lock_guard<std::mutex> lock(m_mutex);
+        w.Pod(g_axTaskPtr);
+        w.Pod(m_mailState);
+        w.Pod(m_toDspBusy);
+        w.Pod(m_cmdListSize);
+        w.Pod(m_cmdList);
+        w.Pod(static_cast<uint32_t>(m_cpuMails.size()));
+        for (uint32_t mail : m_cpuMails) {
+            w.Pod(mail);
+        }
+        w.Pod(m_lastCpuMail);
+        w.Pod(m_compressorPos);
+        w.Pod(m_deferredResumeCallbacks);
+        w.Pod(m_bus);
+        w.Pod(m_wmBus);
+        w.Pod(m_lastMainVolume);
+        w.Pod(m_lastAuxVolumes);
+        w.Pod(m_mixLayout);
+        w.Pod(m_mixCmdListSize);
+        w.Pod(m_deferredAux);
+        w.Pod(m_auxInCount);
+        w.Pod(m_auxIn);
+    }
+
+    void LoadState(Savestate::Reader& r) {
+        JoinMix();
+        std::lock_guard<std::mutex> lock(m_mutex);
+        uint32_t mailCount = 0;
+        r.Pod(g_axTaskPtr);
+        r.Pod(m_mailState);
+        r.Pod(m_toDspBusy);
+        r.Pod(m_cmdListSize);
+        r.Pod(m_cmdList);
+        r.Pod(mailCount);
+        m_cpuMails.clear();
+        for (uint32_t i = 0; i < mailCount && r.Ok(); ++i) {
+            uint32_t mail = 0;
+            r.Pod(mail);
+            m_cpuMails.push_back(mail);
+        }
+        r.Pod(m_lastCpuMail);
+        r.Pod(m_compressorPos);
+        r.Pod(m_deferredResumeCallbacks);
+        r.Pod(m_bus);
+        r.Pod(m_wmBus);
+        r.Pod(m_lastMainVolume);
+        r.Pod(m_lastAuxVolumes);
+        r.Pod(m_mixLayout);
+        r.Pod(m_mixCmdListSize);
+        r.Pod(m_deferredAux);
+        r.Pod(m_auxInCount);
+        r.Pod(m_auxIn);
+        m_auxOutCount = 0;
     }
 
     void ShutdownMixWorker() {
@@ -1565,6 +1623,12 @@ void InitAram() {
 void JoinMixWorker() {
     Instance().JoinMix();
 }
+
+namespace {
+void SaveAx(Savestate::Writer& w) { Instance().SaveState(w); }
+void LoadAx(Savestate::Reader& r) { Instance().LoadState(r); }
+} // namespace
+SAVESTATE_SECTION(ax, SaveAx, LoadAx);
 
 bool MixWorkerBusy() {
     return Instance().MixBusy();

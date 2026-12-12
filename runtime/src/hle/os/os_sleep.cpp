@@ -1,5 +1,6 @@
 // OSSleepTicks / OSSleepThread parking plus the host-side sleep-timer table.
 
+#include "savestate.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -22,6 +23,35 @@
 namespace OsHleInternal {
 std::mutex gSleepTimerMutex;
 std::vector<SleepTimerEntry> gSleepTimers;
+
+namespace {
+void SaveSleepTimers(Savestate::Writer& w)
+{
+    std::lock_guard<std::mutex> lock(gSleepTimerMutex);
+    w.Pod(static_cast<uint32_t>(gSleepTimers.size()));
+    for (const SleepTimerEntry& entry : gSleepTimers) {
+        w.Pod(entry.threadPtr);
+        w.Pod(entry.deadline);
+    }
+}
+void LoadSleepTimers(Savestate::Reader& r)
+{
+    uint32_t count = 0;
+    if (!r.Pod(count)) {
+        return;
+    }
+    std::vector<SleepTimerEntry> timers(count);
+    for (SleepTimerEntry& entry : timers) {
+        if (!r.Pod(entry.threadPtr) || !r.Pod(entry.deadline)) {
+            return;
+        }
+        entry.deadline += std::chrono::nanoseconds(r.ClockShift());
+    }
+    std::lock_guard<std::mutex> lock(gSleepTimerMutex);
+    gSleepTimers = std::move(timers);
+}
+} // namespace
+SAVESTATE_SECTION(sleep_timers, SaveSleepTimers, LoadSleepTimers);
 
 void CancelSleepTimer(uint32_t threadPtr)
 {

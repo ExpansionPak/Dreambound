@@ -1,3 +1,4 @@
+#include "savestate.h"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -1548,6 +1549,7 @@ int RuntimeMain(int argc, char** argv) {
         
         // Initialize the fiber-based threading system
         Fiber::GuestFiberManager::Initialize();
+        Savestate::SetMainStackCeiling(__builtin_frame_address(0));
         
         CpuContextScope cpuScope(&cpu);
 

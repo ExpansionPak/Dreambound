@@ -565,4 +565,70 @@ void RemoteLink::HandleHidControl(Channel& channel, const uint8_t* data, size_t 
     }
 }
 
+void RemoteLink::SaveState(Savestate::Writer& w) const {
+    w.Pod(m_baseband);
+    w.Pod(m_state);
+    w.Pod(m_connectWanted);
+    w.Pod(m_guestInitiated);
+    w.Pod(m_everReady);
+    w.Pod(m_ident);
+    w.Pod(m_stateSinceUs);
+    w.Pod(m_retryAtUs);
+    w.Pod(m_nowUs);
+    w.Pod(static_cast<uint32_t>(m_channels.size()));
+    for (const Channel& c : m_channels) {
+        w.Pod(c.psm);
+        w.Pod(c.localCid);
+        w.Pod(c.remoteCid);
+        w.Pod(c.remoteMtu);
+        w.Pod(c.weInitiated);
+        w.Pod(c.connected);
+        w.Pod(c.configSent);
+        w.Pod(c.localConfigured);
+        w.Pod(c.remoteConfigured);
+        w.Pod(c.connectIdent);
+        w.Pod(c.configIdent);
+        w.Pod(c.requestUs);
+        w.Vec(c.pendingOptions);
+    }
+    w.Vec(m_report);
+}
+
+void RemoteLink::LoadState(Savestate::Reader& r) {
+    r.Pod(m_baseband);
+    r.Pod(m_state);
+    r.Pod(m_connectWanted);
+    r.Pod(m_guestInitiated);
+    r.Pod(m_everReady);
+    r.Pod(m_ident);
+    r.Pod(m_stateSinceUs);
+    r.Pod(m_retryAtUs);
+    r.Pod(m_nowUs);
+    m_stateSinceUs = r.ShiftUs(m_stateSinceUs);
+    m_retryAtUs = r.ShiftUs(m_retryAtUs);
+    m_nowUs = r.ShiftUs(m_nowUs);
+    uint32_t count = 0;
+    r.Pod(count);
+    m_channels.clear();
+    for (uint32_t i = 0; i < count && r.Ok(); ++i) {
+        Channel c;
+        r.Pod(c.psm);
+        r.Pod(c.localCid);
+        r.Pod(c.remoteCid);
+        r.Pod(c.remoteMtu);
+        r.Pod(c.weInitiated);
+        r.Pod(c.connected);
+        r.Pod(c.configSent);
+        r.Pod(c.localConfigured);
+        r.Pod(c.remoteConfigured);
+        r.Pod(c.connectIdent);
+        r.Pod(c.configIdent);
+        r.Pod(c.requestUs);
+        c.requestUs = r.ShiftUs(c.requestUs);
+        r.Vec(c.pendingOptions);
+        m_channels.push_back(std::move(c));
+    }
+    r.Vec(m_report);
+}
+
 } // namespace Bluetooth

@@ -1,3 +1,4 @@
+#include "savestate.h"
 #include "settings_overlay.h"
 #include "gx_worker.h"
 #include "audio_backend.h"
@@ -2075,6 +2076,12 @@ void HandleEvents(const AuroraEvent* events) noexcept {
                                 IsToggleKey(ev->sdl, SDL_SCANCODE_DELETE))) {
             CompleteRebind(g_rebind.kind == RebindKind::Controller ? PAD_NATIVE_BUTTON_DISABLED
                                                                   : static_cast<uint32_t>(PAD_KEY_INVALID));
+        }
+        if (g_debugOptions && !g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_F5)) {
+            Savestate::RequestSave();
+        }
+        if (g_debugOptions && !g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_F7)) {
+            Savestate::RequestLoad();
         }
         if (g_debugOptions && !g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_F10)) {
             SetTopBarVisible(!g_topBarVisible);
