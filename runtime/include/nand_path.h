@@ -166,6 +166,16 @@ inline std::filesystem::path CreateManagedNandRoot() {
 }
 
 inline std::filesystem::path ResolveNandRootPath() {
+    // netplay session nand
+    if (const char* env = std::getenv("DREAMBOUND_NAND_ROOT"); env && *env) {
+        const std::filesystem::path path = std::filesystem::u8path(env);
+        if (auto existing = ExistingDirectory(path)) {
+            SeedMissingBootstrapFiles(*existing);
+            RT_LOG(RT_TAG_NAND) << "using session NAND root: " << env << std::endl;
+            return *existing;
+        }
+        FailNandRoot("DREAMBOUND_NAND_ROOT is not an existing directory", path);
+    }
     const std::string configPath = RuntimeConfigFile::NandRoot();
     if (!configPath.empty()) {
         const auto path = ResolveConfiguredPath(configPath);

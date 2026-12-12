@@ -485,6 +485,13 @@ void InitializeProcessTranscript(int argc, char** argv) {
 
     state.savedStdoutFd = DuplicateFileDescriptor(GetFileDescriptor(stdout));
     state.savedStderrFd = DuplicateFileDescriptor(GetFileDescriptor(stderr));
+#if !defined(_WIN32)
+    // real stdio for relaunched children (netplay restart)
+    if (state.savedStdoutFd >= 0 && state.savedStderrFd >= 0) {
+        ::setenv("DREAMBOUND_STDOUT_FD", std::to_string(state.savedStdoutFd).c_str(), 1);
+        ::setenv("DREAMBOUND_STDERR_FD", std::to_string(state.savedStderrFd).c_str(), 1);
+    }
+#endif
 
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     std::setvbuf(stderr, nullptr, _IONBF, 0);
