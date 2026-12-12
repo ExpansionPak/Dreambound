@@ -1,4 +1,9 @@
+#include "frame_input.h"
+#include "guest_clock.h"
+#include "guest_flat_memory.h"
+#include <SDL3/SDL_events.h>
 #include "mods.h"
+#include "discord_presence.h"
 
 #include "guest_abi/cpu_context.h"
 #include "guest_abi/guest_region.h"
@@ -22,6 +27,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -73,18 +80,86 @@ bool CallBridge(CpuContext* ctx, const GuestHooks::HookCall& call, void* user) {
     return bridge->fn(reinterpret_cast<WcCpu*>(ctx), &c, bridge->user) != 0;
 }
 
-uint32_t ApiHookAdd(uint32_t address, int kind, WcHookFn fn, void* user, int32_t priority) {
+// mods in load order, rank = index; set while a mod inits
+std::vector<const ModInfoStorage*> g_ranked;
+int32_t g_initRank = -1;
+std::mutex g_exportMutex;
+std::map<std::string, std::pair<void*, int32_t>> g_exports;
+
+int32_t RankOf(const WcModInfo* self) {
+    for (size_t i = 0; i < g_ranked.size(); ++i) {
+        if (&g_ranked[i]->info == self) {
+            return static_cast<int32_t>(i);
+        }
+    }
+    return g_initRank;
+}
+
+uint32_t AddModHook(int32_t owner, uint32_t address, int kind, WcHookFn fn, void* user, int32_t priority,
+                    uint32_t flags) {
     if (!fn) {
         return 0;
     }
     auto* bridge = new HookBridge{fn, user};
     const auto id = GuestHooks::AddHook(
         address, kind == WC_HOOK_POST ? GuestHooks::HookKind::Post : GuestHooks::HookKind::Pre, CallBridge,
-        bridge, priority);
+        bridge, priority, owner, (flags & WC_HOOK_YIELD) ? GuestHooks::kHookYield : 0);
     if (id == 0) {
         delete bridge;
     }
     return id;
+}
+
+uint32_t ApiHookAdd(uint32_t address, int kind, WcHookFn fn, void* user, int32_t priority) {
+    return AddModHook(g_initRank, address, kind, fn, user, priority, 0);
+}
+
+uint32_t ApiHookAddEx(const WcModInfo* self, uint32_t address, int kind, WcHookFn fn, void* user,
+                      int32_t priority, uint32_t flags) {
+    return AddModHook(RankOf(self), address, kind, fn, user, priority, flags);
+}
+
+const char* ApiHookOwner(uint32_t address) {
+    const int32_t top = GuestHooks::TopOwner(address);
+    return top >= 0 && static_cast<size_t>(top) < g_ranked.size() ? g_ranked[top]->id.c_str() : nullptr;
+}
+
+int ApiExportFn(const WcModInfo* self, const char* name, void* fn) {
+    if (!name || !*name || !fn) {
+        return 0;
+    }
+    const int32_t rank = RankOf(self);
+    std::lock_guard<std::mutex> lock(g_exportMutex);
+    auto it = g_exports.find(name);
+    if (it != g_exports.end() && it->second.second > rank) {
+        RT_LOGF(RT_TAG_MOD, "export %s kept from a later mod\n", name);
+        return 0;
+    }
+    g_exports[name] = {fn, rank};
+    return 1;
+}
+
+void* ApiImportFn(const char* name) {
+    if (!name) {
+        return nullptr;
+    }
+    std::lock_guard<std::mutex> lock(g_exportMutex);
+    const auto it = g_exports.find(name);
+    return it == g_exports.end() ? nullptr : it->second.first;
+}
+
+std::mutex g_menuMutex;
+std::vector<Mods::MenuEntry> g_menus;
+
+uint32_t ApiMenuAdd(const WcModInfo* self, const char* label, WcMenuFn fn, void* user) {
+    if (!label || !*label || !fn) {
+        return 0;
+    }
+    const int32_t rank = RankOf(self);
+    std::lock_guard<std::mutex> lock(g_menuMutex);
+    g_menus.push_back({rank >= 0 && static_cast<size_t>(rank) < g_ranked.size() ? g_ranked[rank]->id : "",
+                       label, fn, user});
+    return static_cast<uint32_t>(g_menus.size());
 }
 
 int ApiHookRemove(uint32_t id) {
@@ -139,6 +214,105 @@ void ApiLog(const char* modId, const char* message) {
     RT_LOGF(RT_TAG_MOD, "%s: %s\n", modId ? modId : "?", message ? message : "");
 }
 
+bool g_loading = false;
+struct FrameHook {
+    WcFrameFn fn;
+    void* user;
+};
+std::vector<FrameHook> g_frameHooks;
+// optional wc_mod_exit, window close
+using WcModExitFn = void (*)();
+std::vector<WcModExitFn> g_exitHooks;
+std::vector<WcModExitFn> g_readyHooks;
+
+int ApiDeterministicEnable() {
+    if (!g_loading) {
+        return 0;
+    }
+    GuestClock::EnableDeterministic();
+    return 1;
+}
+
+uint32_t ApiFrameHookAdd(WcFrameFn fn, void* user) {
+    if (!fn) {
+        return 0;
+    }
+    g_frameHooks.push_back({fn, user});
+    return static_cast<uint32_t>(g_frameHooks.size());
+}
+
+void ApiPresenceSet(const WcPresence* p) {
+    if (!p) {
+        DiscordPresence::SetModActivity(std::nullopt);
+        return;
+    }
+    auto str = [](const char* s) { return s ? std::string(s) : std::string(); };
+    DiscordPresence::Activity a;
+    a.details = str(p->details);
+    a.state = str(p->state);
+    a.largeImageKey = str(p->large_image);
+    a.largeImageText = str(p->large_text);
+    a.smallImageKey = str(p->small_image);
+    a.smallImageText = str(p->small_text);
+    a.partySize = p->party_size;
+    a.partyMax = p->party_max;
+    a.startTimestamp = p->start;
+    DiscordPresence::SetModActivity(std::move(a));
+}
+
+int ApiInputGet(int slot, WcInput* out) {
+    if (slot < 0 || static_cast<size_t>(slot) >= FrameInput::kSlots || !out) {
+        return 0;
+    }
+    const FrameInput::Input in = FrameInput::Get(static_cast<size_t>(slot));
+    *out = WcInput{in.buttons, in.present, in.shake, in.pointer, in.pad, in.pointerX, in.pointerY};
+    return 1;
+}
+
+int ApiInputSet(int slot, const WcInput* in) {
+    if (slot < 0 || static_cast<size_t>(slot) >= FrameInput::kSlots || !in) {
+        return 0;
+    }
+    FrameInput::Input f;
+    f.buttons = in->buttons;
+    f.present = in->present;
+    f.shake = in->shake;
+    f.pointer = in->pointer;
+    f.pad = in->pad;
+    f.pointerX = in->pointer_x;
+    f.pointerY = in->pointer_y;
+    FrameInput::Set(static_cast<size_t>(slot), f);
+    return 1;
+}
+
+const uint8_t* ApiHostPointer(uint32_t address) { return GuestFlat::HostPointer(address); }
+
+void ApiPumpEvents() { SDL_PumpEvents(); }
+
+uint32_t ApiCallGuest(WcCpu* cpu, uint32_t address, const uint32_t* args, int count) {
+    CpuContext* ctx = Cpu(cpu);
+    if (!ctx || count < 0 || count > 8) {
+        return 0;
+    }
+    uint32_t gpr[32];
+    PPC_FPR fpr[32];
+    std::memcpy(gpr, ctx->gpr, sizeof(gpr));
+    std::memcpy(fpr, ctx->fpr, sizeof(fpr));
+    const uint32_t cr = ctx->cr, lr = ctx->lr, ctr = ctx->ctr, xer = ctx->xer;
+    for (int i = 0; i < count; ++i) {
+        ctx->gpr[3 + i] = args[i];
+    }
+    GuestHooks::CallOriginal(address, ctx);
+    const uint32_t result = ctx->gpr[3];
+    std::memcpy(ctx->gpr, gpr, sizeof(gpr));
+    std::memcpy(ctx->fpr, fpr, sizeof(fpr));
+    ctx->cr = cr;
+    ctx->lr = lr;
+    ctx->ctr = ctr;
+    ctx->xer = xer;
+    return result;
+}
+
 const WcModApi kApi{
     WC_MOD_API_VERSION, sizeof(WcModApi),
     ApiHookAdd, ApiHookRemove, ApiCallOriginal,
@@ -146,6 +320,11 @@ const WcModApi kApi{
     ApiRead8, ApiRead16, ApiRead32, ApiReadF32,
     ApiWrite8, ApiWrite16, ApiWrite32, ApiWriteF32,
     ApiLog,
+    ApiDeterministicEnable, ApiFrameHookAdd, ApiInputGet, ApiInputSet,
+    ApiHostPointer, ApiPumpEvents, ApiCallGuest,
+    ApiPresenceSet,
+    ApiHookAddEx, ApiHookOwner, ApiExportFn, ApiImportFn,
+    ApiMenuAdd,
 };
 
 const char* CurrentGameId() {
@@ -204,10 +383,14 @@ void LoadCode(const Mod& mod) {
 #if defined(_WIN32)
     HMODULE handle = LoadLibraryW(library.wstring().c_str());
     auto* init = handle ? reinterpret_cast<WcModInitFn>(GetProcAddress(handle, "wc_mod_init")) : nullptr;
+    auto* exitFn = handle ? reinterpret_cast<WcModExitFn>(GetProcAddress(handle, "wc_mod_exit")) : nullptr;
+    auto* readyFn = handle ? reinterpret_cast<WcModExitFn>(GetProcAddress(handle, "wc_mod_ready")) : nullptr;
     const std::string error = handle ? "" : "LoadLibrary failed";
 #else
     void* handle = dlopen(libraryText.c_str(), RTLD_NOW | RTLD_LOCAL);
     auto* init = handle ? reinterpret_cast<WcModInitFn>(dlsym(handle, "wc_mod_init")) : nullptr;
+    auto* exitFn = handle ? reinterpret_cast<WcModExitFn>(dlsym(handle, "wc_mod_exit")) : nullptr;
+    auto* readyFn = handle ? reinterpret_cast<WcModExitFn>(dlsym(handle, "wc_mod_ready")) : nullptr;
     const std::string error = handle ? "" : dlerror();
 #endif
     if (!handle) {
@@ -220,8 +403,19 @@ void LoadCode(const Mod& mod) {
     }
     auto* storage = new ModInfoStorage{mod.id, mod.version, RuntimeConfigFile::PathToUtf8(mod.root), CurrentGameId(), {}};
     storage->info = {storage->id.c_str(), storage->version.c_str(), storage->root.c_str(), storage->game.c_str()};
-    if (const int rc = init(&kApi, &storage->info); rc != 0) {
+    g_initRank = static_cast<int32_t>(g_ranked.size());
+    g_ranked.push_back(storage);
+    const int rc = init(&kApi, &storage->info);
+    g_initRank = -1;
+    if (rc != 0) {
         RT_LOGF(RT_TAG_MOD, "%s: wc_mod_init returned %d\n", mod.id.c_str(), rc);
+        return;
+    }
+    if (exitFn) {
+        g_exitHooks.push_back(exitFn);
+    }
+    if (readyFn) {
+        g_readyHooks.push_back(readyFn);
     }
 }
 
@@ -384,11 +578,28 @@ void LoadEnabled() {
         }
     }
 
+    g_loading = true;
     for (const Mod& mod : active) {
         RT_LOGF(RT_TAG_MOD, "%s %s loaded\n", mod.id.c_str(), mod.version.c_str());
         if (!mod.code.empty()) {
             LoadCode(mod);
         }
+    }
+    for (WcModExitFn fn : g_readyHooks) {
+        fn();
+    }
+    g_loading = false;
+}
+
+void RunFrameHooks() {
+    for (const FrameHook& hook : g_frameHooks) {
+        hook.fn(hook.user);
+    }
+}
+
+void RunExitHooks() {
+    for (WcModExitFn fn : g_exitHooks) {
+        fn();
     }
 }
 
@@ -398,6 +609,11 @@ void LoadTextures() {
     for (int32_t i = 0; i < count; ++i) {
         aurora::texture::load_replacement_directory(g_textureRoots[i], {.priority = i - count});
     }
+}
+
+std::vector<MenuEntry> Menus() {
+    std::lock_guard<std::mutex> lock(g_menuMutex);
+    return g_menus;
 }
 
 } // namespace Mods

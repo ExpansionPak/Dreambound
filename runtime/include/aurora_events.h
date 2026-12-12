@@ -6,6 +6,7 @@
 #include "runtime_config.h"
 #include "gx_worker.h"
 #include "perf_stats.h"
+#include "mods.h"
 
 #include <aurora/aurora.h>
 #include <aurora/event.h>
@@ -63,6 +64,7 @@ inline void Flush(bool force = false) {
 // still active.  A window close is an intentional successful exit, so end the
 // process directly and do not run the crash/atexit paths.
 [[noreturn]] inline void ExitForAuroraWindowClose() noexcept {
+    Mods::RunExitHooks();
     settings_overlay::ReleaseControllers();
     SteamInputLayout::Release();
     WindowPlacementPersistence::Flush(true);

@@ -14,6 +14,7 @@
 #include "runtime_config.h"
 #include "runtime_log.h"
 #include "wiimote_host.h"
+#include "mods.h"
 
 #include <imgui.h>
 #include <SDL3/SDL_events.h>
@@ -1507,6 +1508,64 @@ void UpdateInterpolationRates(const AuroraFrameInterpolationDiagnostics& now) {
     rates.lastSkippedSlots = skipped;
 }
 
+// mod menus
+void UiText(const char* text) { ImGui::TextUnformatted(text ? text : ""); }
+void UiTextDim(const char* text) { ImGui::TextDisabled("%s", text ? text : ""); }
+int UiButton(const char* label) { return ImGui::Button(label) ? 1 : 0; }
+int UiSelectable(const char* label, int selected) { return ImGui::Selectable(label, selected != 0) ? 1 : 0; }
+
+int UiCheckbox(const char* label, int* value) {
+    bool v = value && *value;
+    const bool changed = ImGui::Checkbox(label, &v);
+    if (changed && value) *value = v ? 1 : 0;
+    return changed ? 1 : 0;
+}
+
+int UiSliderInt(const char* label, int* value, int min, int max) {
+    return value && ImGui::SliderInt(label, value, min, max) ? 1 : 0;
+}
+
+int UiSliderFloat(const char* label, float* value, float min, float max) {
+    return value && ImGui::SliderFloat(label, value, min, max) ? 1 : 0;
+}
+
+int UiInputText(const char* label, char* buf, uint32_t size) {
+    return buf && size && ImGui::InputText(label, buf, size) ? 1 : 0;
+}
+
+void UiSeparator() { ImGui::Separator(); }
+void UiSameLine() { ImGui::SameLine(); }
+
+int UiBeginList(const char* id, float width, float height) {
+    return ImGui::BeginChild(id, ImVec2(width, height), ImGuiChildFlags_Borders) ? 1 : 0;
+}
+
+void UiEndList() { ImGui::EndChild(); }
+int UiBeginMenu(const char* label) { return ImGui::BeginMenu(label) ? 1 : 0; }
+void UiEndMenu() { ImGui::EndMenu(); }
+void UiPushId(int id) { ImGui::PushID(id); }
+void UiPopId() { ImGui::PopID(); }
+
+const WcUi kModUi{
+    sizeof(WcUi), UiText, UiTextDim, UiButton, UiSelectable, UiCheckbox, UiSliderInt, UiSliderFloat,
+    UiInputText, UiSeparator, UiSameLine, UiBeginList, UiEndList, UiBeginMenu, UiEndMenu, UiPushId, UiPopId,
+};
+
+void DrawModMenus() {
+    const auto menus = Mods::Menus();
+    if (menus.empty() || !ImGui::BeginMenu("Mods")) return;
+    int id = 0;
+    for (const auto& menu : menus) {
+        ImGui::PushID(id++);
+        if (ImGui::BeginMenu(menu.label.c_str())) {
+            menu.fn(&kModUi, menu.user);
+            ImGui::EndMenu();
+        }
+        ImGui::PopID();
+    }
+    ImGui::EndMenu();
+}
+
 void SectionHeader(const char* text) {
     ImGui::Spacing();
     ImGui::TextColored(kHeaderColor, "%s", text);
@@ -1945,6 +2004,8 @@ void DrawTopBar() {
         DrawRebindPrompt();
         ImGui::EndMenu();
     }
+
+    debug_overlay::DrawModMenus();
 
     const ImGuiStyle& style = ImGui::GetStyle();
     const float hideWidth = ImGui::CalcTextSize("Hide (F10)").x + style.FramePadding.x * 2.0f;
