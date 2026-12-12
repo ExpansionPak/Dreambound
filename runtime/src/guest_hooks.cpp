@@ -23,6 +23,10 @@ struct Hook {
     int32_t priority;
     HookFn fn;
     void* user;
+    int32_t owner = -1;
+    uint32_t flags = 0;
+    // yield resolved at publish
+    bool off = false;
 };
 
 struct Chain {
@@ -56,9 +60,32 @@ void SortHooks(std::vector<Hook>& hooks) {
                      [](const Hook& a, const Hook& b) { return a.priority < b.priority; });
 }
 
+// a yield hook steps aside for any other owner ranked above it on the function
+void ResolveYields(Chain& chain) {
+    auto rank = [](const Hook& h) { return std::pair{h.priority, h.owner}; };
+    for (auto* list : {&chain.pre, &chain.post}) {
+        for (Hook& hook : *list) {
+            hook.off = false;
+            if (!(hook.flags & kHookYield)) {
+                continue;
+            }
+            for (const auto* other : {&chain.pre, &chain.post}) {
+                for (const Hook& o : *other) {
+                    if (o.owner >= 0 && o.owner != hook.owner && rank(o) > rank(hook)) {
+                        hook.off = true;
+                    }
+                }
+            }
+        }
+    }
+}
+
 // holds g_mutex
 void PublishLocked(std::unique_ptr<Table> next) {
     std::erase_if(next->chains, [](const Chain& chain) { return chain.pre.empty() && chain.post.empty(); });
+    for (Chain& chain : next->chains) {
+        ResolveYields(chain);
+    }
     const Table* previous = g_table.load(std::memory_order_relaxed);
     g_table.store(next.get(), std::memory_order_release);
     g_tables.push_back(std::move(next));
@@ -84,7 +111,8 @@ std::unique_ptr<Table> CopyCurrentLocked() {
 
 } // namespace
 
-HookId AddHook(uint32_t address, HookKind kind, HookFn fn, void* user, int32_t priority) {
+HookId AddHook(uint32_t address, HookKind kind, HookFn fn, void* user, int32_t priority, int32_t owner,
+               uint32_t flags) {
     if (!fn || (address & 3u) != 0 || address - kHookWindowBase >= kHookWindowSize) {
         RT_LOGF(RT_TAG_MOD, "hook rejected: bad address 0x%08X\n", address);
         return 0;
@@ -103,7 +131,7 @@ HookId AddHook(uint32_t address, HookKind kind, HookFn fn, void* user, int32_t p
     }
     const HookId id = g_nextId++;
     auto& list = kind == HookKind::Pre ? it->pre : it->post;
-    list.push_back(Hook{id, kind, priority, fn, user});
+    list.push_back(Hook{id, kind, priority, fn, user, owner, flags});
     SortHooks(list);
     PublishLocked(std::move(next));
     return id;
@@ -124,6 +152,24 @@ bool RemoveHook(HookId id) {
         PublishLocked(std::move(next));
     }
     return removed;
+}
+
+int32_t TopOwner(uint32_t address) {
+    const Chain* chain = FindChain(g_table.load(std::memory_order_acquire), address);
+    int32_t top = -1;
+    std::pair<int32_t, int32_t> best{INT32_MIN, -1};
+    if (!chain) {
+        return top;
+    }
+    for (const auto* list : {&chain->pre, &chain->post}) {
+        for (const Hook& h : *list) {
+            if (h.owner >= 0 && !h.off && std::pair{h.priority, h.owner} > best) {
+                best = {h.priority, h.owner};
+                top = h.owner;
+            }
+        }
+    }
+    return top;
 }
 
 size_t HookCount(uint32_t address) {
@@ -158,6 +204,9 @@ void DispatchHooked(uint32_t target, CpuContext* ctx) {
 
     bool runOriginal = true;
     for (const Hook& hook : chain->pre) {
+        if (hook.off) {
+            continue;
+        }
         if (!hook.fn(cpu, call, hook.user)) {
             runOriginal = false;
             break;
@@ -167,7 +216,9 @@ void DispatchHooked(uint32_t target, CpuContext* ctx) {
         CallOriginal(target, cpu);
     }
     for (const Hook& hook : chain->post) {
-        hook.fn(cpu, call, hook.user);
+        if (!hook.off) {
+            hook.fn(cpu, call, hook.user);
+        }
     }
 }
 

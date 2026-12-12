@@ -26,8 +26,15 @@ using HookFn = bool (*)(CpuContext* ctx, const HookCall& call, void* user);
 
 using HookId = uint32_t; // 0 = rejected
 
+// yield: off while a higher ranked owner hooks the same function
+inline constexpr uint32_t kHookYield = 1;
+// owner: mod rank, later in modlist ranks higher, -1 = runtime
+
 // low priority first
-HookId AddHook(uint32_t address, HookKind kind, HookFn fn, void* user = nullptr, int32_t priority = 0);
+HookId AddHook(uint32_t address, HookKind kind, HookFn fn, void* user = nullptr, int32_t priority = 0,
+               int32_t owner = -1, uint32_t flags = 0);
+// highest ranked owner hooking address, -1 = none
+int32_t TopOwner(uint32_t address);
 bool RemoveHook(HookId id);
 size_t HookCount(uint32_t address);
 
