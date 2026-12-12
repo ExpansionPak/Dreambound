@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 // Host implementation of Dolphin's /dev/dolphin Discord contract. The guest
@@ -45,6 +46,8 @@ void SetClient(const std::string& clientId);
 void SetActivity(Activity activity);
 // runtime-owned presence
 void SetBasicActivity(Activity activity);
+// mod text over the runtime's, nullopt hands it back
+void SetModActivity(std::optional<Activity> activity);
 // An empty secret withdraws the invite.
 void SetJoin(JoinInfo join);
 // The secret of an invite the local user accepted in Discord, or empty. A non-zero wait only

@@ -74,7 +74,7 @@ public:
         basicActivity_.details = title;
         basicActivity_.startTimestamp = UnixSeconds();
         customClient_ = false;
-        activity_ = basicActivity_;
+        activity_ = EffectiveLocked();
         launchedForJoin_ = LaunchedForJoin();
         ReconnectAndSendLocked();
     }
@@ -115,7 +115,25 @@ public:
         if (customClient_) {
             return;
         }
-        activity_ = basicActivity_;
+        activity_ = EffectiveLocked();
+        if (connected_) {
+            SendActivityLocked();
+        } else {
+            ReconnectAndSendLocked();
+        }
+    }
+
+    // a mod's text over the runtime's, party and start kept
+    void SetModActivity(std::optional<Activity> activity) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        modActive_ = activity.has_value();
+        if (activity) {
+            modActivity_ = std::move(*activity);
+        }
+        if (customClient_) {
+            return;
+        }
+        activity_ = EffectiveLocked();
         if (connected_) {
             SendActivityLocked();
         } else {
@@ -168,7 +186,7 @@ public:
         customClient_ = false;
         clientId_.clear();
         join_ = {};
-        activity_ = basicActivity_;
+        activity_ = EffectiveLocked();
         CloseLocked();
         ReconnectAndSendLocked();
     }
@@ -179,6 +197,28 @@ public:
     }
 
 private:
+    Activity EffectiveLocked() const {
+        if (!modActive_) {
+            return basicActivity_;
+        }
+        Activity a = modActivity_;
+        if (a.partySize == 0) {
+            a.partySize = basicActivity_.partySize;
+            a.partyMax = basicActivity_.partyMax;
+        }
+        if (a.startTimestamp == 0) {
+            a.startTimestamp = basicActivity_.startTimestamp;
+        }
+        if (a.state.empty()) {
+            a.state = basicActivity_.state;
+        }
+        if (a.largeImageKey.empty()) {
+            a.largeImageKey = basicActivity_.largeImageKey;
+            a.largeImageText = basicActivity_.largeImageText;
+        }
+        return a;
+    }
+
     static int64_t UnixSeconds() {
         return std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
@@ -547,6 +587,8 @@ private:
     std::string basicClientId_;
     std::string clientId_;
     Activity basicActivity_;
+    Activity modActivity_;
+    bool modActive_ = false;
     Activity activity_;
     JoinInfo join_;
     std::string pendingJoinSecret_;
@@ -567,6 +609,10 @@ void SetClient(const std::string& clientId) {
 
 void SetActivity(Activity activity) {
     g_client.SetActivity(std::move(activity));
+}
+
+void SetModActivity(std::optional<Activity> activity) {
+    g_client.SetModActivity(std::move(activity));
 }
 
 void SetBasicActivity(Activity activity) {
