@@ -60,6 +60,7 @@ struct RuntimeUserConfig {
     // Unlocks the Advanced debug options in the settings overlay; hand-edited only.
     std::optional<bool> debugOptions;
     std::optional<bool> lateTickStart;
+    std::optional<bool> backgroundInput;
     std::optional<uint32_t> disabledPostProcessingPaths;
     std::optional<float> audioVolume;
     std::optional<float> audioMusicVolume;
@@ -497,6 +498,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.debugOverlay = FindConfigValue<bool>(document, "video", "debug_overlay");
     config.debugOptions = FindConfigValue<bool>(document, "video", "debug_options");
     config.lateTickStart = FindConfigValue<bool>(document, "video", "late_tick_start");
+    config.backgroundInput = FindConfigValue<bool>(document, "input", "background_input");
     config.textureReplacements = FindConfigValue<bool>(document, "video", "texture_replacements");
     config.textureDumps = FindConfigValue<bool>(document, "video", "texture_dumps");
     if (auto value = FindConfigUint(document, "video", "disabled_post_processing_paths");
@@ -1087,6 +1089,11 @@ inline bool DebugOverlay(bool fallback = false) {
 // they stay hidden and off, even if debug_overlay is still saved as true.
 inline bool DebugOptions(bool fallback = false) {
     return Get().debugOptions.value_or(fallback);
+}
+
+// `[input] background_input = true`: controllers drive the game while its window is unfocused
+inline bool BackgroundInput(bool fallback = false) {
+    return Get().backgroundInput.value_or(fallback);
 }
 
 // Start each game tick shortly before the retrace it waits for, so the controller is read later.

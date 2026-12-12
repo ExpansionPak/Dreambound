@@ -8,6 +8,7 @@
 #include "guest_abi/guest_region.h"
 #include "discord_presence.h"
 #include "input_bindings.h"
+#include "runtime_config.h"
 #include "runtime_log.h"
 
 #include <dolphin/pad.h>
@@ -71,9 +72,15 @@ bool PadPresent(size_t slot) {
 }
 
 // classic controller patch layout
+// unfocused windows get nothing unless [input] background_input
+bool Unfocused() {
+    static const bool background = RuntimeConfigFile::BackgroundInput();
+    return !background && SDL_GetKeyboardFocus() == nullptr;
+}
+
 Input SampleHostInput(size_t slot) {
     Input in;
-    if (InputBindings::InputBlocked()) return in;
+    if (InputBindings::InputBlocked() || Unfocused()) return in;
     PADStatus pads[PAD_CHANMAX];
     PadSnapshot(pads);
     bool left = false, right = false, up = false, down = false;
