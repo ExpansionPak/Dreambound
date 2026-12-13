@@ -63,7 +63,6 @@
 #include "mods.h"
 #include "abi_bridge.h"
 #include "audio_backend.h"
-#include "boot_race.h"
 #include "guest_abi/guest_region.h"
 #include "guest_flat_memory.h"
 #include "gx_guest_write.h"
@@ -189,7 +188,6 @@ std::atomic_bool g_auroraInitialized{false};
 std::atomic_flag g_abortSignalHandled = ATOMIC_FLAG_INIT;
 std::atomic_bool g_fatalErrorReported{false};
 std::atomic_bool g_fatalPopupShown{false};
-bool g_headless = false;
 std::atomic<int> g_lastExitCode{0};
 std::atomic_bool g_exitCodeSet{false};
 
@@ -806,7 +804,7 @@ void MarkFatalErrorReported() {
 }
 
 void ShowRuntimeFatalPopup(std::string_view category, std::string_view details) noexcept {
-    if (g_headless || g_fatalPopupShown.exchange(true, std::memory_order_acq_rel)) {
+    if (g_fatalPopupShown.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
 
@@ -878,7 +876,6 @@ void WriteCrashArtifacts(std::string_view reason, std::string_view extraDetails,
 }
 
 } // namespace RuntimeCrash
-
 
 namespace {
 
@@ -1047,8 +1044,6 @@ void ReportStructuredException(EXCEPTION_POINTERS* info) {
     RT_LOG(RT_TAG_RUNTIME) << "Enable /DEBUG builds or capture a dump for full stack details." << std::endl;
     std::cerr.flush();
 }
-
-
 
 LONG CALLBACK SehLogger(EXCEPTION_POINTERS* info) {
     // Guest-space faults are the flat memory interception mechanism (MMIO,
@@ -1380,25 +1375,9 @@ int RuntimeMain(int argc, char** argv) {
     
     std::string currentEntryLabel;
 
-    // `--headless`: with a boot race, run without a window, sound or dialogs.
-    g_headless = std::any_of(argv + 1, argv + argc,
-                             [](const char* arg) { return std::string_view(arg) == "--headless"; });
-
     try {
-        for (int i = 1; i < argc; ++i) {
-            if (std::string_view(argv[i]) != "--headless" && !BootRace::ParseArgument(argv[i])) {
-                throw std::invalid_argument(std::string("Unknown command-line option '") + argv[i] +
-                                            "'; the game runtime only accepts --race[=<course id>], --race-cpu and --headless, use Config.toml through the installed host.");
-            }
-        }
-        if (g_headless && !BootRace::Requested()) {
-            throw std::invalid_argument("--headless needs --race[=<course id>] or --race-cpu");
-        }
-        if (g_headless) {
-            AudioBackend::Instance().SetSilenced(true);
-        }
         RuntimeConfigFile::LogLoadedConfig();
-        if (!g_headless && RuntimeConfigFile::DiscordPresenceEnabled()) {
+        if (RuntimeConfigFile::DiscordPresenceEnabled()) {
             DiscordPresence::Initialize(::GuestRegion::Current() == ::GuestRegion::Id::Kirby
                                             ? RuntimeConfigFile::DiscordClientId("1579294793886859306")
                                             : RuntimeConfigFile::DiscordClientId(),
@@ -1443,8 +1422,7 @@ int RuntimeMain(int argc, char** argv) {
         auroraConfig.windowHeight = RuntimeConfigFile::WindowHeight(auroraConfig.windowHeight);
         auroraConfig.hasWindowPosition = RuntimeConfigFile::WindowPosition(
             auroraConfig.windowPosX, auroraConfig.windowPosY);
-        auroraConfig.allowJoystickBackgroundEvents = !g_headless;
-        auroraConfig.startHidden = g_headless;
+        auroraConfig.allowJoystickBackgroundEvents = true;
         auroraConfig.disableCopyFilter = RuntimeConfigFile::DisableCopyFilter(true);
         // Dolphin-style custom textures. Aurora indexes <userPath>/texture_replacements
         // once during aurora_initialize, so both knobs only take effect on the next launch.
@@ -1527,13 +1505,8 @@ int RuntimeMain(int argc, char** argv) {
         UpdateMkwDynamicAspectSurface(auroraInfo.windowSize.native_fb_width,
                                       auroraInfo.windowSize.native_fb_height);
         settings_overlay::InitializeRuntimeSettings();
-        if (!g_headless) {
-            SteamInputLayout::Initialize(RuntimeConfigFile::SteamInputOverrideEnabled(),
-                                         RuntimeConfigFile::SteamInputAppId());
-        }
-        if (BootRace::Requested()) {
-            aurora_set_skip_unready_pipelines(false);
-        }
+        SteamInputLayout::Initialize(RuntimeConfigFile::SteamInputOverrideEnabled(),
+                                     RuntimeConfigFile::SteamInputAppId());
         RT_LOG(RT_TAG_CONFIG) << "video.widescreen=" << (configWidescreen ? "true" : "false")
                   << " force_aspect=" << (forceAspect ? "true" : "false")
                   << " SCGetAspectRatio=" << (configWidescreen ? 1 : 0)

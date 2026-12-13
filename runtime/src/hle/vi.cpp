@@ -156,7 +156,6 @@ void LoadVi(Savestate::Reader& r)
 }
 SAVESTATE_SECTION(vi, SaveVi, LoadVi);
 
-
 // Guest-side state addresses used by the SDK's VI globals.
 const uint32_t kViInitializedFlagAddr   = MKW_GADDR(80386b38);
 const uint32_t kViTvFormatAddr          = MKW_GADDR(80386ba8);
@@ -425,7 +424,6 @@ bool AdvanceDueRetraces(CpuContext* ctx, int maxToProcess, bool serviceAurora)
                 return advancedAny;
             }
         }
-
 
         AdvanceRetrace(ctx, target, serviceAurora);
         advancedAny = true;
@@ -983,19 +981,6 @@ extern "C" void VIGetRetraceCount_HLE_801baba4(CpuContext* ctx)
     VI_HLE_PollRetrace(ctx);
 }
 PPC_NATIVE_OVERRIDE_VOID(801BABA4, VIGetRetraceCount_HLE_801baba4, (CpuContext* ctx), (ctx));
-
-extern "C" void VIGetNextField_HLE_801babac(CpuContext* ctx)
-{
-    bool fieldOdd = false;
-    {
-        std::lock_guard<std::mutex> lock(g_viMutex);
-        EnsureInitializedLocked();
-        fieldOdd = g_vi.fieldOdd;
-    }
-    ViSetR3(ctx, fieldOdd ? 1 : 0);
-    VI_HLE_PollRetrace(ctx);
-}
-PPC_NATIVE_OVERRIDE_VOID(801BABAC, VIGetNextField_HLE_801babac, (CpuContext* ctx), (ctx));
 
 extern "C" void VIGetCurrentLine_HLE_801bac48(CpuContext* ctx)
 {

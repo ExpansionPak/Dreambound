@@ -18,7 +18,6 @@ extern "C" GXFifoObj* GXInit(void* base, u32 size);
 // GXInit
 // ============================================================================
 
-
 /**
  * GXInit HLE - Initialize the Graphics subsystem
  * This replaces the translated function that writes to MMIO addresses.
@@ -102,11 +101,7 @@ PPC_NATIVE_OVERRIDE_VOID(8016c94c, GX__SetCPUFifo_8016c94c, (uint32_t fa), (fa))
 extern "C" void GX__SetGPFifo_8016cb2c(uint32_t fa) { GX_SYNC_INLINE(); GXSetGPFifo((GXFifoObj*)GuestToHostPtr(fa, sizeof(GXFifoObj))); }
 PPC_NATIVE_OVERRIDE_VOID(8016cb2c, GX__SetGPFifo_8016cb2c, (uint32_t fa), (fa));
 
-extern "C" void __GX__SaveFifo_8016cdbc(uint32_t fa) { GX_SYNC_INLINE(); GXSaveCPUFifo((GXFifoObj*)GuestToHostPtr(fa, sizeof(GXFifoObj))); }
-PPC_NATIVE_OVERRIDE_VOID(8016cdbc, __GX__SaveFifo_8016cdbc, (uint32_t fa), (fa));
-
 extern "C" void GX__GetCPUFifo_8016cf10(uint32_t fa) { GX_SYNC_INLINE(); auto* d=(GXFifoObj*)GuestToHostPtr(fa, sizeof(GXFifoObj)); auto* s=GXGetCPUFifo(); if(d&&s) std::memcpy(d,s,sizeof(GXFifoObj)); }
-PPC_NATIVE_OVERRIDE_VOID(8016cf10, GX__GetCPUFifo_8016cf10, (uint32_t fa), (fa));
 
 extern "C" void __GX__FifoInit_8016d180()
 {
@@ -201,7 +196,6 @@ extern "C" void GX__BeginDisplayList_80172e00(uint32_t la, uint32_t s) {
         GX__SetCPUFifo_8016c94c(MKW_GADDR(80344090));
     } RT_CATCH_FAIL(RT_TAG_GX, "GX__BeginDisplayList_80172e00")
 }
-PPC_NATIVE_OVERRIDE_VOID(80172e00, GX__BeginDisplayList_80172e00, (uint32_t la, uint32_t s), (la, s));
 
 static void EndDisplayListInline() {
     if (g_dlInline) {
@@ -247,7 +241,6 @@ extern "C" uint32_t GX__EndDisplayList_80172eb4() {
         return 0;
     }
 }
-PPC_NATIVE_OVERRIDE(80172EB4, GX__EndDisplayList_80172eb4, uint32_t, (), ());
 
 // ============================================================================
 // Flush
@@ -257,4 +250,3 @@ extern "C" void GX__Flush_8016e654() {
     GX_DEFER_CALL0(GX__Flush_8016e654);
     GXFlush();
 }
-PPC_NATIVE_OVERRIDE_VOID(8016e654, GX__Flush_8016e654, (), ());

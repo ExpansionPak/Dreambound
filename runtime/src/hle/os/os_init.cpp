@@ -26,14 +26,6 @@ extern "C" void OSInitAlarm_RecompModLateInit_801a961c(CpuContext* ctx) {
 
 REGISTER_NATIVE_FUNCTION_AS(0x801A961C, OSInitAlarm_RecompModLateInit_801a961c, "OSInitAlarm_RecompModLateInit_801a961c");
 
-extern "C" void StaticRProlog_RecompModInit_8055531c(CpuContext* ctx) {
-    RecompMod::RunMemoryInitializers();
-    MKW_GUEST_FUNC(8055531C)(ctx);
-    RecompMod::RunPostRelInitializers();
-}
-
-REGISTER_NATIVE_FUNCTION_AS(0x8055531C, StaticRProlog_RecompModInit_8055531c, "StaticRProlog_RecompModInit_8055531c");
-
 namespace {
 std::string ReadGuestCStringLimited(uint32_t address, size_t limit = 4096) {
     if (address == 0) {
@@ -209,7 +201,6 @@ extern "C" uint32_t __OSInitSTM_HLE_801ab848(CpuContext* ctx)
 // Register the function
 PPC_NATIVE_OVERRIDE(801AB848, __OSInitSTM_HLE_801ab848, uint32_t, (CpuContext* ctx), (ctx));
 
-
 extern "C" void OS____PSInit_801a04a0()
 {
     RT_LOG(RT_TAG_OS) << "OS____PSInit_801a04a0 called (stubbed)" << std::endl;
@@ -217,15 +208,12 @@ extern "C" void OS____PSInit_801a04a0()
 
 PPC_NATIVE_OVERRIDE_VOID(801A04A0, OS____PSInit_801a04a0, (), ());
 
-
-
 extern "C" void __init_hardware_80006348()
 {
     RT_LOG(RT_TAG_OS) << "__init_hardware_80006348 called (stubbed)" << std::endl;
 }
 
 PPC_NATIVE_OVERRIDE_VOID(80006348,__init_hardware_80006348, (), ());
-
 
 // PPC SPR (Special Purpose Register) access stubs; these registers don't exist on x86 so
 // each one just logs and no-ops.
@@ -308,10 +296,6 @@ extern "C" void PPCMthid2_8012e638(CpuContext* ctx)
     }
 }
 PPC_NATIVE_OVERRIDE_VOID(8012e638, PPCMthid2_8012e638, (CpuContext* ctx), (ctx));
-
-PPC_SPR_STUB_BODY(PPCMfwpar_8012e640,
-                  "PPCMfwpar called (stubbed) - Move From Write Pipe Address Register")
-PPC_NATIVE_OVERRIDE_VOID(8012e640, PPCMfwpar_8012e640, (), ());
 
 PPC_SPR_STUB_BODY(PPCMtwpar_8012e64c,
                   "PPCMtwpar called (stubbed) - Move To Write Pipe Address Register")

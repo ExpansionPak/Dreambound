@@ -104,24 +104,6 @@ extern "C" void GX__SetVtxDesc_8016d3a4(uint32_t a, uint32_t t) {
 }
 PPC_NATIVE_OVERRIDE_VOID(8016d3a4, GX__SetVtxDesc_8016d3a4, (uint32_t a, uint32_t t), (a, t));
 
-extern "C" void GX__SetVtxDescv_8016d608(uint32_t la) {
-    if(!la) return; uint32_t p=la;
-    std::vector<std::array<uint32_t, 2>> list;
-    while(true){
-        uint32_t a=Memory::Read32(p);
-        if(a==0xFFu) break;
-        list.push_back({a, Memory::Read32(p+4)});
-        p+=8;
-    }
-    if (GxVtxShadow::OnGameThread()) {
-        for (const auto& [a, t] : list) GxVtxShadow::g_tracker.SetVtxDesc(a, t);
-    }
-    GxWorker::Run([list = std::move(list)] {
-        for (const auto& [a, t] : list) SetVtxDescHle(a, t);
-    });
-}
-PPC_NATIVE_OVERRIDE_VOID(8016d608, GX__SetVtxDescv_8016d608, (uint32_t la), (la));
-
 extern "C" void GX__GetVtxDesc_8016d9f0(uint32_t a, uint32_t tp) {
     const auto tables = CurrentVtxTables();
     GXAttrType type = GX_NONE;
@@ -152,7 +134,6 @@ extern "C" void GX__GetVtxDescv_8016dba4(uint32_t la) {
     p += 8;
     Memory::Write32(p, GX_VA_NULL);
 }
-PPC_NATIVE_OVERRIDE_VOID(8016dba4, GX__GetVtxDescv_8016dba4, (uint32_t la), (la));
 
 // ============================================================================
 // Vertex Attribute Format
@@ -222,7 +203,6 @@ extern "C" void GX__GetVtxAttrFmtv_8016e2b8(uint32_t vf, uint32_t la) {
     }
     Memory::Write32(p, GX_VA_NULL);
 }
-PPC_NATIVE_OVERRIDE_VOID(8016e2b8, GX__GetVtxAttrFmtv_8016e2b8, (uint32_t vf, uint32_t la), (vf, la));
 
 // ============================================================================
 // Vertex Arrays
@@ -238,11 +218,6 @@ extern "C" void GX__SetArray_8016e32c(uint32_t a, uint32_t ba, uint32_t str) {
     if(attr<26){ g_hleGxState.vtxArray[attr].base=ba; g_hleGxState.vtxArray[attr].stride=str; }
 }
 PPC_NATIVE_OVERRIDE_VOID(8016e32c, GX__SetArray_8016e32c, (uint32_t a, uint32_t ba, uint32_t str), (a, ba, str));
-
-// Switch-artifact entry point for the same SDK function; forwards rather than
-// repeating the body.
-extern "C" void GX__SetArray_8016e1c4(uint32_t a, uint32_t b, uint32_t s) { GX__SetArray_8016e32c(a, b, s); }
-PPC_NATIVE_OVERRIDE_VOID(8016e1c4, GX__SetArray_8016e1c4, (uint32_t a, uint32_t b, uint32_t s), (a, b, s));
 
 // ============================================================================
 // Texture Coordinate Generation
@@ -364,10 +339,6 @@ extern "C" void GX__End_80044b30() {
     GX_DEFER_CALL0(GX__End_80044b30);
     g_hleGxState.fifoDirectBytesRemaining = 0;
     g_hleGxState.inBegin=false; GXEnd(); }
-PPC_NATIVE_OVERRIDE_VOID(80044b30, GX__End_80044b30, (), ());
-
-extern "C" void GX__End_80048c30() { GX__End_80044b30(); }
-PPC_NATIVE_OVERRIDE_VOID(80048c30, GX__End_80048c30, (), ());
 
 extern "C" void GX__DrawSphere_80172a30(uint32_t numMajor, uint32_t numMinor) {
     // It draws through a temporary layout and restores it behind the game-thread setters' back.
@@ -479,4 +450,3 @@ extern "C" void GX__DrawSphere_80172a30(uint32_t numMajor, uint32_t numMinor) {
         GX__SetVtxAttrFmt_8016dc68(GX_VTXFMT3, attr, static_cast<uint32_t>(fmt.cnt), static_cast<uint32_t>(fmt.type), fmt.frac);
     }
 }
-PPC_NATIVE_OVERRIDE_VOID(80172a30, GX__DrawSphere_80172a30, (uint32_t numMajor, uint32_t numMinor), (numMajor, numMinor));

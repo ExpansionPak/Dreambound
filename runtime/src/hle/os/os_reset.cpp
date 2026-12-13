@@ -55,69 +55,6 @@ extern "C" void PPCHalt_8012E5A4()
 
 PPC_NATIVE_OVERRIDE_VOID(8012E5A4, PPCHalt_8012E5A4, (), ());
 
-// 0x801A2660 -> OS::Panic
-extern "C" void OS__Panic_801A2660_Cpu(CpuContext* ctx)
-{
-    const uint32_t file_ptr = ctx ? ctx->gpr[3] : 0;
-    const int line = ctx ? static_cast<int>(ctx->gpr[4]) : 0;
-    const uint32_t fmt_ptr = ctx ? ctx->gpr[5] : 0;
-
-    const std::string file = ReadGuestStringSafe(file_ptr);
-    const std::string fmt = ReadGuestStringSafe(fmt_ptr);
-
-    std::fprintf(stderr, "\n\n");
-    std::fprintf(stderr, "========================================\n");
-    RT_LOGF(RT_TAG_OS, "OS::Panic called!\n");
-    std::fprintf(stderr, "========================================\n");
-    RT_LOGF(RT_TAG_OS, "Location: %s:%d\n", file.empty() ? "<null>" : file.c_str(), line);
-    if (!fmt.empty()) {
-        RT_LOGF(RT_TAG_OS, "Message: %s\n", fmt.c_str());
-    }
-    std::fprintf(stderr, "========================================\n");
-    std::fflush(stderr);
-    
-    RT_LOGF(RT_TAG_OS, "Dumping CPU state...\n");
-    std::fflush(stderr);
-    
-    
-    RT_LOGF(RT_TAG_OS, "CPU registers:\n");
-    if (ctx) {
-        std::fprintf(stderr, "  PC: 0x%08X  LR: 0x%08X  CTR: 0x%08X\n", ctx->pc, ctx->lr, ctx->ctr);
-        std::fprintf(stderr, "  r1: 0x%08X  r2: 0x%08X  r13: 0x%08X\n", ctx->gpr[1], ctx->gpr[2], ctx->gpr[13]);
-        std::fprintf(stderr, "  r3: 0x%08X  r4: 0x%08X  r5: 0x%08X\n", ctx->gpr[3], ctx->gpr[4], ctx->gpr[5]);
-    } else {
-        std::fprintf(stderr, "  (CPU context is NULL)\n");
-    }
-    
-    std::fprintf(stderr, "========================================\n");
-    RT_LOGF(RT_TAG_OS, "Flushing output and exiting...\n");
-    std::fflush(stderr);
-    std::fflush(stdout);
-
-    std::string details = "Mario Kart Wii reported an OS panic";
-    if (!file.empty()) {
-        details += " at ";
-        details += file;
-        details += ":";
-        details += std::to_string(line);
-    }
-    if (!fmt.empty()) {
-        details += "\n\n";
-        details += fmt;
-    }
-    RuntimeCrash::WriteCrashArtifacts("panic", details);
-    SetRuntimeExitCode(EXIT_FAILURE);
-    ShowRuntimeFatalPopup("the guest operating system reported a panic", details);
-    MarkFatalErrorReported();
-
-    // Give extra time for output to flush with PowerShell redirection
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
-    
-    std::exit(EXIT_FAILURE);
-}
-
-PPC_NATIVE_OVERRIDE_VOID(801A2660, OS__Panic_801A2660_Cpu, (CpuContext* ctx), (ctx));
-
 // 0x801A8A80 -> OSResetSystem
 extern "C" uint32_t OSResetSystem()
 {
@@ -132,8 +69,6 @@ extern "C" uint32_t OSResetSystem()
     std::exit(EXIT_SUCCESS);
     return 0; // unreachable, but keeps the signature consistent with callers
 }
-
-PPC_NATIVE_OVERRIDE(801A8A80, OSResetSystem, uint32_t, (), ());
 
 // 0x801AE58C -> exit(int status)
 extern "C" uint32_t Exit_801AE58C(int status)

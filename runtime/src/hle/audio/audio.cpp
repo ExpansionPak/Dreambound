@@ -203,11 +203,8 @@ extern "C" void OSStopAudioSystem_801A1520()
 
 PPC_NATIVE_OVERRIDE_VOID(801A1520, OSStopAudioSystem_801A1520, (), ());
 
-
-
 // Do NOT stub Audio__Manager__Init_80717150 / Audio__Manager__InitSelf_8071724c: they must
 // run translated to init AudioHandleHolder::sInstance, or createSceneSoundManager NULL-vtable crashes.
-
 
 extern "C" void AIInit_801240b0(uint32_t callback_stack_switch)
 {
@@ -246,8 +243,6 @@ extern "C" uint32_t AICheckInit_80124094()
 }
 REGISTER_NATIVE_FUNCTION(0x80124094, AICheckInit_80124094);
 
-
-
 extern "C" void DSPInit_8015d444()
 {
     AxDspHle::Init();
@@ -277,7 +272,6 @@ extern "C" void __DSP_boot_task_8015dc60(uint32_t task_ptr)
 
 PPC_NATIVE_OVERRIDE_VOID(8015dc60, __DSP_boot_task_8015dc60, (uint32_t task_ptr), (task_ptr));
 
-
 extern "C" void __AXOutInitDSP_801269bc(CpuContext* ctx)
 {
     AxDspHle::InitForAXOut(ctx);
@@ -285,8 +279,6 @@ extern "C" void __AXOutInitDSP_801269bc(CpuContext* ctx)
 }
 
 PPC_NATIVE_OVERRIDE_VOID(801269bc, __AXOutInitDSP_801269bc, (CpuContext* ctx), (ctx));
-
-
 
 extern "C" void AIInitDMA_80123fcc(uint32_t start_addr, uint32_t length)
 {
@@ -298,8 +290,6 @@ extern "C" void AIInitDMA_80123fcc(uint32_t start_addr, uint32_t length)
 }
 
 PPC_NATIVE_OVERRIDE_VOID(80123fcc, AIInitDMA_80123fcc, (uint32_t start_addr, uint32_t length), (start_addr, length));
-
-
 
 // AIRegisterDMACallback stores the callback in the guest global at 0x80386480.
 // Returns the old callback pointer.
@@ -356,27 +346,11 @@ extern "C" uint32_t AIGetDMALength_80124084()
 }
 PPC_NATIVE_OVERRIDE(80124084, AIGetDMALength_80124084, uint32_t, (), ());
 
-extern "C" uint32_t AIGetDSPSampleRate_8012409c()
-{
-    std::lock_guard<std::mutex> lock(g_ai.mutex);
-    // SDK AIGetDSPSampleRate returns AIDFR^1: 0 for 32 kHz, 1 for 48 kHz.
-    return (g_ai.sampleRate == 48000u) ? 1u : 0u;
-}
-PPC_NATIVE_OVERRIDE(8012409C, AIGetDSPSampleRate_8012409c, uint32_t, (), ());
-
 extern "C" void DSPSendMailToDSP_8015d430(uint32_t mail)
 {
     AxDspHle::SendMailToDSP(mail);
 }
 PPC_NATIVE_OVERRIDE_VOID(8015D430, DSPSendMailToDSP_8015d430, (uint32_t mail), (mail));
-
-extern "C" void SoundPlayerSetVolume_800a35e0(uint32_t soundPlayer, float volume)
-{
-    MusicAttenuation::SetSoundPlayerVolume(soundPlayer, volume);
-}
-
-PPC_NATIVE_OVERRIDE_VOID(800A35E0, SoundPlayerSetVolume_800a35e0,
-              (uint32_t soundPlayer, float volume), (soundPlayer, volume));
 
 extern "C" uint32_t DSPCheckMailToDSP_8015d3fc()
 {
