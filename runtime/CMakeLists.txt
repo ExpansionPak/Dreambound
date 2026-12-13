@@ -46,7 +46,7 @@ else()
 endif()
 
 if(NOT (MKW_PLATFORM_WINDOWS AND MKW_NATIVE_PREBUILT_DIR))
-    # libco (Linux, Intel macOS), and aurora, its dependencies and mbedtls when built from source.
+    # libco (Linux, Intel macOS), and aurora and its dependencies when built from source.
     enable_language(C)
 endif()
 
@@ -154,41 +154,6 @@ if(NOT MKW_NATIVE_PREBUILT_DIR)
     target_compile_definitions(mkw_cryptopp PUBLIC ${MKW_CRYPTOPP_INTERFACE_DEFINITIONS})
     target_compile_options(mkw_cryptopp PRIVATE -w)
     set_target_properties(mkw_cryptopp PROPERTIES UNITY_BUILD OFF)
-endif()
-
-# TLS for non-Windows guest network HLE (runtime/src/hle/net/network_ssl.cpp) - the Windows path
-# uses Schannel (a Windows-only OS API), which has no equivalent on Linux/Android, so this project
-# needs its own TLS library there. mbed TLS was chosen over OpenSSL specifically because it cross-
-# compiles cleanly for Android with nothing beyond a plain C toolchain (no perl/asm build-script
-# dependency the way OpenSSL's build has), matching how this project already prefers toolchain-
-# simple libraries (see Crypto++ above, similarly stripped of ASM/SIMD for portability).
-# The from-source build fetches a pinned upstream tarball with a checked SHA-256.
-# The Linux native prebuilt package instead ships its compiled archives and headers.
-# Bump both values in cmake/MbedTLSPin.cmake when updating; the hash comes from
-# upstream's signed `mbedtls-<version>-sha256sum.txt` release asset.
-#
-# The alias exists on every platform so the link lines in cmake/PublicProducts.cmake stay
-# platform-independent, but it is only populated where network_ssl.cpp actually compiles the mbed
-# TLS path (`#ifndef _WIN32`). Windows keeps Schannel and never links it.
-add_library(mkw_mbedtls INTERFACE)
-add_library(mkw::mbedtls ALIAS mkw_mbedtls)
-if(NOT MKW_PLATFORM_WINDOWS)
-    include("${CMAKE_CURRENT_LIST_DIR}/cmake/MbedTLSPin.cmake")
-    if(NOT MKW_NATIVE_PREBUILT_DIR)
-        include(FetchContent)
-        FetchContent_Declare(mkw_mbedtls_upstream
-            URL "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-${MKW_MBEDTLS_VERSION}/mbedtls-${MKW_MBEDTLS_VERSION}.tar.bz2"
-            URL_HASH SHA256=${MKW_MBEDTLS_SHA256}
-            DOWNLOAD_EXTRACT_TIMESTAMP FALSE
-        )
-        # Subproject mode already disables testing and codegen; it still enables programs.
-        set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
-        set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
-        set(MBEDTLS_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
-        set(DISABLE_PACKAGE_CONFIG_AND_INSTALL ON CACHE BOOL "" FORCE)
-        FetchContent_MakeAvailable(mkw_mbedtls_upstream)
-        target_link_libraries(mkw_mbedtls INTERFACE MbedTLS::mbedtls MbedTLS::mbedx509 MbedTLS::mbedcrypto)
-    endif()
 endif()
 
 set(MKW_TRANSLATED_COMPILE_JOBS 0 CACHE STRING
@@ -364,14 +329,11 @@ else()
     list(REMOVE_ITEM SOURCES "${CMAKE_CURRENT_LIST_DIR}/src/guest_flat_memory_macos.cpp")
 endif()
 set(MKW_PLATFORM_SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/platform/host_platform.cpp")
-set(MKW_BASE_PRODUCT_SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/product/base_product.cpp")
-set(MKW_RETRO_REWIND_PRODUCT_SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/product/retro_rewind_product.cpp")
 # The host ISA guard is the one translation unit that must not receive the
 # x86-64-v3 flags, so it gets its own object library instead of riding along in
 # the runtime library. See cmake/PublicProducts.cmake and the file's own header.
 set(MKW_CPU_BASELINE_SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/host_cpu_baseline.cpp")
-list(REMOVE_ITEM SOURCES ${MKW_BASE_PRODUCT_SOURCE} ${MKW_RETRO_REWIND_PRODUCT_SOURCE}
-     ${MKW_CPU_BASELINE_SOURCE} ${MKW_PLATFORM_SOURCE})
+list(REMOVE_ITEM SOURCES ${MKW_CPU_BASELINE_SOURCE} ${MKW_PLATFORM_SOURCE})
 
 # The installers only build the products: registering ~25 test executables and running the host
 # x86-64-v3 probe would add configure time to every fresh install for targets nobody builds there.
@@ -395,8 +357,7 @@ if(MKW_NATIVE_PREBUILT_EXPORT_DIR AND NOT MKW_NATIVE_PREBUILT_DIR)
 endif()
 
 # The translator emits the complete, content-addressed source graph. Consuming
-# this one manifest keeps configure independent of the 28k generated function
-# files and of optional Retro Rewind artifacts such as code.map.
+# this one manifest keeps configure independent of the generated function files.
 if(MKW_BUILD_PRODUCTS)
     set(MKW_TRANSLATED_SHARD_MANIFEST
         "${CMAKE_CURRENT_LIST_DIR}/../generated/build_shards/shards.cmake"
@@ -413,11 +374,9 @@ if(MKW_BUILD_PRODUCTS)
             "Run Translator.Cli emit-build-shards first; see translator/README.md.")
     endif()
     include("${MKW_TRANSLATED_SHARD_MANIFEST}")
-    set(MKW_HAVE_RETRO_REWIND ${MKW_HAVE_RETRO_REWIND_SHARDS})
     message(STATUS
         "Translator graph: ${MKW_SHARED_BASE_FUNCTION_COUNT}/${MKW_BASE_FUNCTION_COUNT} base functions shared; "
-        "${MKW_PROFILE_SENSITIVE_CALLER_COUNT} profile-sensitive callers; "
-        "${MKW_RETRO_REWIND_FUNCTION_COUNT} Retro Rewind functions")
+        "${MKW_PROFILE_SENSITIVE_CALLER_COUNT} profile-sensitive callers")
 
     include("${CMAKE_CURRENT_LIST_DIR}/cmake/PublicProducts.cmake")
 else()
@@ -433,7 +392,7 @@ else()
         target_compile_definitions(mkw_macos_native_compile PRIVATE SDL_MAIN_HANDLED TARGET_PC)
         target_link_libraries(mkw_macos_native_compile PRIVATE
             aurora::gx aurora::pad aurora::si aurora::vi aurora::mtx
-            mkw::pugixml mkw::toml11 mkw::cryptopp mkw::mbedtls)
+            mkw::pugixml mkw::toml11 mkw::cryptopp)
         if(MKW_PLATFORM_MACOS_X86_64)
             target_link_libraries(mkw_macos_native_compile PRIVATE mkw::libco)
             target_compile_options(mkw_macos_native_compile PRIVATE

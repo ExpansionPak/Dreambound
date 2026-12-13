@@ -2,7 +2,6 @@
 #include "system_bridge.h"
 #include "memory_slow_test_support.h"
 #include "recomp_mod_loader.h"
-#include "runtime_product.h"
 
 #include <iostream>
 #include <sstream>
@@ -48,12 +47,6 @@ const std::vector<MemoryReservation>& MemoryReservations() {
     return empty;
 }
 uint32_t CurrentTranslatedExecutionAddress() noexcept { return 0; }
-}
-namespace RuntimeProduct {
-const Descriptor& Active() noexcept {
-    static const Descriptor descriptor{Kind::BaseGame, "test"};
-    return descriptor;
-}
 }
 extern "C" {
 extern const uint8_t kMkwGuestRegion = 0;
