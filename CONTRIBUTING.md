@@ -1,4 +1,4 @@
-# Contributing to WiiCompiled
+# Contributing to Dreambound
 
 Thanks for wanting to help! A few ground rules
 
@@ -38,17 +38,6 @@ That's ok, but rules apply:
   the goal. Be prepared to show your change doesn't diverge from the original
   game (hardware comparison, logs, whatever fits).
 - Review feedback. It's about the code, not about you ;).
-
-## Bug reports
-
-See the FAQ in the [README](README.md)
-
-## A note on related projects
-
-WiiCompiled, Wheel Wizard, and other projects in this ecosystem are developed
-independently and each has its **own** contribution rules and all have their own
-rules around AI usage. What applies here does not automatically apply there,
-and vice versa. Check each project's own CONTRIBUTING file.
 
 ## Legal
 
