@@ -1,6 +1,7 @@
 #include "gx_internal.h"
 #include "runtime_log.h"
 
+#include <atomic>
 #include <cstddef>
 #include <limits>
 
@@ -623,11 +624,14 @@ TlutObjMeta& GetTlutObjMeta(uint32_t addr) {
 GXTexObj* GetHostTexObj(uint32_t addr) {
     TexObjSlot* slot = FindTexObjSlot(addr);
     if (slot == nullptr || !slot->host || !slot->host->constructed) {
-        const CpuContext* cpu = TryGetCpuContext();
-        RT_LOGF(RT_TAG_GX,
-                "GXTex: invalid GXTexObj @0x%08X (PC=0x%08X, LR=0x%08X, CTR=0x%08X)\n",
-                addr, cpu ? cpu->pc : 0u, cpu ? cpu->lr : 0u, cpu ? cpu->ctr : 0u);
-        std::fflush(stderr);
+        // nw4r copies texobjs by hand, built here on first use
+        static std::atomic<uint32_t> logged{0};
+        const uint32_t n = logged.fetch_add(1, std::memory_order_relaxed);
+        if (n < 4) {
+            RT_LOGF(RT_TAG_GX, "GXTex: texobj @0x%08X built on first use\n", addr);
+        } else if (n == 4) {
+            RT_LOGF(RT_TAG_GX, "GXTex: more texobjs built on first use, not logged\n");
+        }
         GXTexObj* obj = CreateHostTexObj(addr);
         MarkHostTexObjConstructed(addr);
         return obj;
