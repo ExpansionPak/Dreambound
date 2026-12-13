@@ -1,0 +1,17 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Kirby's Return to Dream Land",
+  "wikidata": "Q1370609",
+  "system": "Wii",
+  "type": "recomp",
+  "project": "Dreambound",
+  "status": "released",
+  "targets": ["Windows", "Linux"],
+  "approach": "Static recompilation of the PowerPC binary to C++ code",
+  "original": [
+    { "region": "USA", "serial": "SUKE01" }
+  ],
+  "links": [
+    { "label": "Releases", "url": "https://github.com/ExpansionPak/Dreambound/releases" }
+  ]
+}
