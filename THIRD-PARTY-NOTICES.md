@@ -118,8 +118,7 @@ These are pinned in `aurora-main/extern/CMakeLists.txt`, `aurora-main/CMakeLists
 `aurora-main/cmake/AuroraDawnProvider.cmake`, and (for Mbed TLS) `runtime/CMakeLists.txt`. They are
 not stored in this repository; the build downloads them - each fetch is pinned to an exact version
 with a checked SHA-256 - and links or redistributes the resulting binaries. Their license texts are
-included in the installer's `licenses/` folder. The Windows installer bundles the pinned source
-trees themselves (fetched by `Launcher/Prepare-Dependencies.ps1`) so end-user builds run offline.
+included in the installer's `licenses/` folder.
 
 | Component | Version | License | Upstream |
 | --- | --- | --- | --- |
@@ -172,8 +171,8 @@ unmodified, with their license texts, in the installer's `licenses/` folder.
 > [!IMPORTANT]
 > The GNU utilities bundled inside llvm-mingw are GPL-licensed. Their complete corresponding source
 > is available from the upstream project linked above at its pinned version, and this project will
-> supply it on request for the exact version shipped in any given release. Pins live in
-> `Launcher/Prepare-PortableTools.ps1` and `Launcher/NativeBuildFlags.ps1`.
+> supply it on request for the exact version shipped in any given release. Windows builds use the
+> llvm-mingw release unpacked under `.tools/` (see `packaging/windows/llvm-mingw.cmake`).
 
 ---
 

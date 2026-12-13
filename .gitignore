@@ -53,10 +53,6 @@ cmake-build-*/
 project.lock.json
 .packages/
 
-# Launcher artifacts
-/Launcher/artifacts/
-/Launcher/dist/
-/Launcher/WiiCompiled-Setup.exe
 *.exe
 *.msi
 

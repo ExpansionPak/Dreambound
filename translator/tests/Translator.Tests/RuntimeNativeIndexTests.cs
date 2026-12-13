@@ -9,7 +9,6 @@ namespace Translator.Tests;
 
 public sealed class RuntimeNativeIndexTests
 {
-    // The Windows setup self-test and Launcher/build-cache.sh pin the same fixture digest.
     [Fact]
     public void SourceDigestMatchesInstallerImplementations()
     {

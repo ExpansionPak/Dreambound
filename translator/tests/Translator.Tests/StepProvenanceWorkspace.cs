@@ -69,7 +69,7 @@ internal sealed class StepProvenanceWorkspace : IDisposable
         "--no-function-files", "--prune-stale", "--threads", "1"
     ];
 
-    /// <summary>The step exactly as Launcher/local-build.sh runs it, plus --provenance-file when gated.</summary>
+    /// <summary>The step exactly as a local build runs it, plus --provenance-file when gated.</summary>
     public string[] StepArguments(string step, bool gated = true, string threads = "1")
     {
         var arguments = step switch

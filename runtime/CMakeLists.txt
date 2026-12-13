@@ -169,10 +169,7 @@ endif()
 #
 # The alias exists on every platform so the link lines in cmake/PublicProducts.cmake stay
 # platform-independent, but it is only populated where network_ssl.cpp actually compiles the mbed
-# TLS path (`#ifndef _WIN32`). Windows keeps Schannel and must not fetch anything: its builds run
-# with FETCHCONTENT_FULLY_DISCONNECTED=ON against the offline dependency set prepared by
-# Launcher/Prepare-Dependencies.ps1, so an unconditional fetch would fail a clean configure there
-# and would also add a dependency Windows never links.
+# TLS path (`#ifndef _WIN32`). Windows keeps Schannel and never links it.
 add_library(mkw_mbedtls INTERFACE)
 add_library(mkw::mbedtls ALIAS mkw_mbedtls)
 if(NOT MKW_PLATFORM_WINDOWS)
