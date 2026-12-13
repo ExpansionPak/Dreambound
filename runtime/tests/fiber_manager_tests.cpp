@@ -16,6 +16,10 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "savestate.h"
+
+bool Savestate::AddSection(const Savestate::Section&) { return true; }
+
 extern "C" void OSExitThread_HLE_801aa0f0(CpuContext*);
 extern "C" void OSCancelThread_HLE_801aa1d4(CpuContext*);
 extern "C" void OSJoinThread_HLE_801aa3ac(CpuContext*);

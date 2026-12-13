@@ -12,6 +12,8 @@
 #include <string_view>
 
 // Link with memory.cpp and the platform's real guest_flat_memory implementation.
+bool VI_HLE_MmioRead16(uint32_t, uint16_t&) { return false; }
+
 namespace RecompMod {
 std::atomic<bool> g_executableWriteGuardEnabled{false};
 std::atomic<uint8_t> g_executableWriteGuardPages[kExecutableWriteGuardPageCount]{};
