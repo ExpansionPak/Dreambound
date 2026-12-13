@@ -326,9 +326,6 @@ void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool servic
         }
         
         g_vi.retraceCount++;
-        if (GuestClock::Deterministic() && (g_vi.retraceCount < 5 || g_vi.retraceCount % 300 == 0)) {
-            std::fprintf(stderr, "[detclock] retrace %u\n", g_vi.retraceCount);
-        }
         g_vi.fieldOdd = !g_vi.fieldOdd;
         g_vi.currentFrameBuffer = g_vi.nextFrameBuffer;
         currentFb = g_vi.currentFrameBuffer;

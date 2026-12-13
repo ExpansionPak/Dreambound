@@ -1,7 +1,6 @@
 #include "guest_clock.h"
 
 #include <atomic>
-#include <cstdio>
 #include <cstdlib>
 #include <mutex>
 #include <thread>
@@ -72,16 +71,6 @@ Clock::time_point Advance(Clock::time_point target)
     if (targetNs > ns) {
         g_ns.store(targetNs, std::memory_order_relaxed);
         ns = targetNs;
-    }
-    {
-        // tmp heartbeat
-        static Clock::time_point lastLog{};
-        const auto n = Clock::now();
-        if (n - lastLog > std::chrono::seconds(1)) {
-            lastLog = n;
-            std::fprintf(stderr, "[detclock] ns=%llu target=%lld\n", (unsigned long long)ns,
-                         (long long)std::chrono::duration_cast<std::chrono::nanoseconds>(target - g_origin).count());
-        }
     }
     std::lock_guard<std::mutex> lock(g_anchorMutex);
     const auto wall = g_anchorWall + std::chrono::nanoseconds(ns - g_anchorNs);
