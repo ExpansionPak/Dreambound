@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using Translator.Core.Mods.Mkwii;
 using Translator.Core.Parsing.Kamek;
 using Xunit;
 
@@ -79,38 +78,6 @@ public class KamekPulFileTests
         Assert.Throws<ArgumentOutOfRangeException>(() => KamekPpcEncoding.EncodeBranch(0x8053369C, 0x8053369D, link: false));
     }
 
-    [Theory]
-    [InlineData("P", 0x800ED6E8u)]
-    [InlineData("E", 0x800ED648u)]
-    [InlineData("J", 0x800ED608u)]
-    public void ParsesBundledRetroRewindCodePulWhenPresent(string region, uint bootstrapHook)
-    {
-        var repoRoot = ProjectPathsForTests.FindRepositoryRoot();
-        var codePul = Path.Combine(repoRoot, "PulsarPacks", "completed", "RetroRewind", "RetroRewind6", "Binaries", "Code.pul");
-        if (!File.Exists(codePul))
-        {
-            return;
-        }
-
-        var pul = KamekPulFile.Load(codePul);
-        var chunk = pul.SelectRegion(region);
-
-        Assert.True(pul.IsCombined);
-        Assert.Equal(3, pul.Chunks.Count);
-        Assert.All(pul.CombinedChunkSizes.Take(3), size => Assert.True(size >= KamekChunk.HeaderSize));
-        Assert.Equal(0u, pul.CombinedChunkSizes[3]);
-        Assert.NotEmpty(chunk.CodeBlob);
-        Assert.True(chunk.BssSize > 0);
-        Assert.True(chunk.CtorStart <= chunk.CtorEnd);
-        Assert.True(chunk.CtorEnd <= chunk.CodeSize);
-        Assert.NotEmpty(chunk.Commands);
-        Assert.Equal(chunk.Commands.Count, chunk.RelativeCommandCount + chunk.AbsoluteCommandCount);
-        Assert.Equal(chunk.Commands.Count, chunk.CommandCounts.Values.Sum());
-        var lowered = RetroWfcBootstrapSuppressor.Suppress(chunk, bootstrapHook);
-        Assert.Equal(chunk.Commands.Count - 1, lowered.Commands.Count);
-        Assert.DoesNotContain(lowered.Commands, command => command.AddressIsAbsolute && command.Address == bootstrapHook);
-    }
-
     private static byte[] BuildChunk(uint bssSize, byte[] code, byte[][] commands,
         uint magic1 = KamekChunk.Magic1)
     {
@@ -168,7 +135,7 @@ internal static class ProjectPathsForTests
         while (dir is not null)
         {
             if (File.Exists(Path.Combine(dir.FullName, "translator", "Translator.sln")) &&
-                File.Exists(Path.Combine(dir.FullName, "projects", "mkwii", "recomp.yml")))
+                File.Exists(Path.Combine(dir.FullName, "projects", "kirby-suke01", "recomp.yml")))
             {
                 return dir.FullName;
             }

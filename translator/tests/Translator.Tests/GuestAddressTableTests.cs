@@ -89,39 +89,9 @@ public sealed class GuestAddressTableTests
             Assert.Equal(index.Registrations.Length, index.ForRegion(table, region).Registrations.Length);
     }
 
-    // Every function both MAPs name uniquely, and every verified data address, must port exactly.
-    [Theory]
-    [InlineData(GuestRegion.NtscU, "mkwii-ntsc-u")]
-    [InlineData(GuestRegion.NtscJ, "mkwii-ntsc-j")]
-    public void RepositoryMapAgreesWithRegionMapsAndDataAnchors(GuestRegion region, string project)
-    {
-        var root = ProjectPathsForTests.FindRepositoryRoot();
-        var table = GuestAddressTable.Load(GuestAddressTable.DefaultPath(Path.Combine(root, "runtime", "src")));
-        var pal = UniqueNames(Path.Combine(root, "projects", "mkwii", "MAP.txt"));
-        var target = UniqueNames(Path.Combine(root, "projects", project, "MAP.txt"));
-        var compared = 0;
-        foreach (var (name, address) in pal)
-        {
-            if (!target.TryGetValue(name, out var expected))
-                continue;
-            Assert.True(expected == table.Map(address, region), $"{name} 0x{address:X8} should port to 0x{expected:X8}");
-            compared++;
-        }
-        Assert.True(compared > 15000, $"only {compared} functions compared");
-
-        foreach (var line in File.ReadLines(Path.Combine(root, "projects", project, "data_addresses.txt")))
-        {
-            var parts = line.Split('#')[0].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length < 2 || parts[1] == "?" || parts[0].Length != 8)
-                continue;
-            var address = Convert.ToUInt32(parts[0], 16);
-            Assert.Equal(Convert.ToUInt32(parts[1], 16), table.Map(address, region));
-        }
-    }
-
-    // Guest functions the runtime calls directly must be real functions in every region.
+    // guest functions the runtime calls must be kirby function entries, parked ones aside
     [Fact]
-    public void RuntimeGuestCallsAreFunctionEntriesInEveryRegion()
+    public void RuntimeGuestCallsAreKirbyFunctionEntries()
     {
         var root = ProjectPathsForTests.FindRepositoryRoot();
         var table = GuestAddressTable.Load(GuestAddressTable.DefaultPath(Path.Combine(root, "runtime", "src")));
@@ -134,19 +104,13 @@ public sealed class GuestAddressTableTests
             .Distinct()
             .ToArray();
         Assert.NotEmpty(calls);
-        var entries = new Dictionary<GuestRegion, HashSet<uint>>
-        {
-            [GuestRegion.Pal] = MapEntries(Path.Combine(root, "projects", "mkwii", "MAP.txt")),
-            [GuestRegion.NtscU] = MapEntries(Path.Combine(root, "projects", "mkwii-ntsc-u", "MAP.txt")),
-            [GuestRegion.NtscJ] = MapEntries(Path.Combine(root, "projects", "mkwii-ntsc-j", "MAP.txt")),
-        };
+        var starts = MapEntries(Path.Combine(root, "projects", "kirby-suke01", "MAP.txt"));
         foreach (var pal in calls)
         {
-            foreach (var (region, starts) in entries)
-            {
-                var address = table.Map(pal, region);
-                Assert.True(starts.Contains(address), $"MKW_GUEST_FUNC/NEXT({pal:X8}) is not a {region} function entry (0x{address:X8})");
-            }
+            var address = table.Map(pal, GuestRegion.Kirby);
+            if (address >> 28 == 0x4)
+                continue;
+            Assert.True(starts.Contains(address), $"MKW_GUEST_FUNC/NEXT({pal:X8}) is not a kirby function entry (0x{address:X8})");
         }
     }
 
@@ -156,21 +120,6 @@ public sealed class GuestAddressTableTests
             .Where(static line => line.Length >= 8 && !line.StartsWith('#'))
             .Select(static line => Convert.ToUInt32(line[..8], 16))
             .ToHashSet();
-
-    private static Dictionary<string, uint> UniqueNames(string mapPath)
-    {
-        var entries = File.ReadLines(mapPath)
-            .Select(static line => line.Trim())
-            .Where(static line => line.Length > 9 && !line.StartsWith('#'))
-            .Select(static line => (Address: Convert.ToUInt32(line[..8], 16), Name: line[9..].Trim()))
-            .Where(static entry => !entry.Name.StartsWith("0x", StringComparison.Ordinal) &&
-                                   !entry.Name.StartsWith("FUN_", StringComparison.Ordinal) &&
-                                   !entry.Name.StartsWith("fn_", StringComparison.Ordinal))
-            .ToArray();
-        return entries.GroupBy(static entry => entry.Name)
-            .Where(static group => group.Count() == 1)
-            .ToDictionary(static group => group.Key, static group => group.Single().Address);
-    }
 
     private static void WithTable(string contents, Action<GuestAddressTable> check, bool expectFailure = false)
     {

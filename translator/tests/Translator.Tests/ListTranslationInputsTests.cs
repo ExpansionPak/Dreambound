@@ -70,15 +70,15 @@ public sealed class ListTranslationInputsTests
     }
 
     [Fact]
-    public void RegionalProjectListsItsPortMetadataWithoutGameFiles()
+    public void ProjectListsItsMetadataWithoutGameFiles()
     {
         var repository = ProjectPathsForTests.FindRepositoryRoot();
-        var project = Path.Combine(repository, "projects", "mkwii-ntsc-u", "recomp.yml");
+        var project = Path.Combine(repository, "projects", "kirby-suke01", "recomp.yml");
         var run = CliRun.Invoke(repository, ["list-translation-inputs", "--project", project]);
         Assert.True(run.ExitCode == 0, run.Error);
         var lines = run.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(static line => line.TrimEnd('\r')).ToArray();
-        foreach (var name in new[] { "recomp.yml", "MAP.txt", "region_port.json", "data_addresses.txt" })
-            Assert.Contains(Path.Combine(repository, "projects", "mkwii-ntsc-u", name), lines);
+        foreach (var name in new[] { "recomp.yml", "MAP.txt" })
+            Assert.Contains(Path.Combine(repository, "projects", "kirby-suke01", name), lines);
         Assert.Contains(Path.Combine(repository, "runtime", "include", "guest_abi", "guest_versions.inc"), lines);
         Assert.Contains(lines, line => line.StartsWith(Path.Combine(repository, "runtime", "src") + Path.DirectorySeparatorChar, StringComparison.Ordinal));
         Assert.DoesNotContain(lines, line => line.EndsWith("main.dol", StringComparison.OrdinalIgnoreCase) ||

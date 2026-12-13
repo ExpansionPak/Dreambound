@@ -81,7 +81,7 @@ internal sealed class StepProvenanceWorkspace : IDisposable
                 "--base-translation-output-metadata", Path.Combine(Root, "generated", "base_translation_output.json"),
                 "--code-pul", Path.Combine(Root, "Code.pul"), "--mod-root", Path.Combine(Root, "mod"),
                 "--mod-name", "Provenance Test", "--region", "P", "--out", ModOutput,
-                "--prefer-cached-inputs", "--emit-cpp", "--threads", threads, "--skip-retro-wfc"
+                "--emit-cpp", "--threads", threads
             },
             GenerateDataInit => new List<string> { "generate-data-init", "--project", Project },
             EmitBuildShards => new List<string>
@@ -90,9 +90,7 @@ internal sealed class StepProvenanceWorkspace : IDisposable
                 "--base-metadata", Path.Combine(Root, "generated", "base_translation_output.json"),
                 "--base-functions-dir", Path.Combine(Root, "generated", "functions"),
                 "--native-source-dir", Path.Combine(Root, "runtime", "src"),
-                "--out", Path.Combine(Root, "generated", "build_shards"),
-                "--resolved-profile", Path.Combine(ModOutput, "resolved_dispatch_profile.json"),
-                "--retro-cpp-dir", Path.Combine(ModOutput, "cpp")
+                "--out", Path.Combine(Root, "generated", "build_shards")
             },
             _ => throw new ArgumentOutOfRangeException(nameof(step), step, null)
         };

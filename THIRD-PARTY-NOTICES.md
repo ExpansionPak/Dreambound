@@ -195,9 +195,6 @@ Not code, but the documentation this project depends on:
 - [WiiBrew](https://wiibrew.org/wiki/) - Wii hardware and IOS documentation.
 - [Custom Mario Kart Wiiki (Tockdom)](https://wiki.tockdom.com/) - Mario Kart Wii file formats and
   modding documentation.
-- [Retro Rewind](https://wiki.tockdom.com/wiki/Retro_Rewind) by ZPL - the mod distribution this
-  project can build as a static profile. No Retro Rewind content is redistributed here; users
-  supply their own copy.
 
 ---
 

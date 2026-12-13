@@ -135,12 +135,6 @@ add_library(mkw_base_registration OBJECT ${MKW_BASE_REGISTRATION_SOURCES})
 mkw_configure_translated_target(mkw_base_registration)
 target_precompile_headers(mkw_base_registration REUSE_FROM mkw_base_shared)
 
-if(MKW_BASE_PORTABLE_SENSITIVE_SHARDS)
-    add_library(mkw_base_sensitive OBJECT ${MKW_BASE_PORTABLE_SENSITIVE_SHARDS})
-    mkw_configure_translated_target(mkw_base_sensitive)
-    target_precompile_headers(mkw_base_sensitive REUSE_FROM mkw_base_shared)
-endif()
-
 function(mkw_configure_product target)
     if(TARGET mkw_runtime_common)
         target_sources(${target} PRIVATE $<TARGET_OBJECTS:mkw_runtime_common>)
@@ -282,15 +276,12 @@ mkw_add_product_icon(WiiCompiled)
 target_sources(WiiCompiled PRIVATE $<TARGET_OBJECTS:mkw_base_registration>)
 target_precompile_headers(WiiCompiled PRIVATE
     "${MKW_RUNTIME_SOURCE_DIR}/include/mkw_pch.h")
-if(TARGET mkw_base_sensitive)
-    target_sources(WiiCompiled PRIVATE $<TARGET_OBJECTS:mkw_base_sensitive>)
-endif()
 
 add_custom_target(mkw_release DEPENDS WiiCompiled)
 
 # mkw_runtime_common gets the same flags from mkw_add_runtime_library.
 set(MKW_ALL_BUILD_TARGETS
-    mkw_game_data mkw_base_shared mkw_base_registration mkw_base_sensitive WiiCompiled)
+    mkw_game_data mkw_base_shared mkw_base_registration WiiCompiled)
 foreach(target IN LISTS MKW_ALL_BUILD_TARGETS)
     if(TARGET ${target})
         mkw_apply_baseline_arch(${target})
