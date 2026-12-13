@@ -3,6 +3,7 @@ use iced::animation::Easing;
 use iced::widget::{button, checkbox, column, container, progress_bar, row, rule, space, text, text_input};
 use iced::{Animation, Center, Element, Fill, Padding, Task, Theme};
 use modman_core::install::{self, DiscInfo, Install, Progress, human_size};
+use modman_core::remote::{self, Remote};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
@@ -12,12 +13,18 @@ use std::time::{Duration, Instant};
 pub enum Step {
     Location,
     Disc,
+    Mods,
     Installing,
     Done,
 }
 
-const STEPS: [(Step, &str); 4] =
-    [(Step::Location, "Location"), (Step::Disc, "Disc"), (Step::Installing, "Install"), (Step::Done, "Done")];
+const STEPS: [(Step, &str); 5] = [
+    (Step::Location, "Location"),
+    (Step::Disc, "Disc"),
+    (Step::Mods, "Mods"),
+    (Step::Installing, "Install"),
+    (Step::Done, "Done"),
+];
 
 #[derive(Debug, Clone)]
 pub enum Msg {
@@ -32,6 +39,8 @@ pub enum Msg {
     Picked(Option<(PathBuf, bool)>),
     Inspected(Result<DiscInfo, String>),
     Install,
+    StockFetched(Result<Vec<Remote>, String>),
+    StockToggle(bool),
     Cancel,
     Play,
     Finish,
@@ -51,6 +60,7 @@ struct Job {
     warning: Arc<Mutex<Option<String>>>,
     copies: bool,
     extracts: bool,
+    mods: bool,
 }
 
 pub struct Wizard {
@@ -67,6 +77,8 @@ pub struct Wizard {
     shown: [f32; 2],
     warning: Option<String>,
     outcome: Option<Outcome>,
+    stock: Option<Result<Vec<Remote>, String>>,
+    stock_install: bool,
 }
 
 fn slide_in() -> Animation<bool> {
@@ -89,6 +101,8 @@ impl Wizard {
             shown: [0.0; 2],
             warning: None,
             outcome: None,
+            stock: None,
+            stock_install: true,
         }
     }
 
@@ -101,13 +115,18 @@ impl Wizard {
     }
 
     pub fn animating(&self, now: Instant) -> bool {
-        self.slide.is_animating(now) || self.job.is_some() || self.reading
+        self.slide.is_animating(now) || self.job.is_some() || self.reading || (self.step == Step::Mods && self.stock.is_none())
     }
 
     fn go(&mut self, step: Step) {
         self.step = step;
         self.error = None;
         self.slide = slide_in();
+    }
+
+    // asked once per mods folder
+    fn asks_mods(&self) -> bool {
+        !remote::seeded(&self.target().mods_dir())
     }
 
     fn target(&self) -> Install {
@@ -169,6 +188,7 @@ impl Wizard {
                 }
             }
             Msg::Back => match self.step {
+                Step::Mods => self.go(Step::Disc),
                 Step::Disc if self.existing.is_none() => self.go(Step::Location),
                 Step::Disc if self.can_abort => self.outcome = Some(Outcome::Abort),
                 _ => {}
@@ -205,10 +225,21 @@ impl Wizard {
                 }
             }
             Msg::Install => {
-                if let Some(disc) = self.disc.clone() {
+                if self.step == Step::Disc && self.asks_mods() {
+                    self.go(Step::Mods);
+                    if self.stock.as_ref().is_none_or(|s| s.is_err()) {
+                        self.stock = None;
+                        return Task::perform(
+                            blocking(|| remote::fetch(remote::STOCK_REPO).map_err(|e| format!("{e:#}"))),
+                            |r| Message::Wizard(Msg::StockFetched(r)),
+                        );
+                    }
+                } else if let Some(disc) = self.disc.clone() {
                     self.start(disc);
                 }
             }
+            Msg::StockFetched(r) => self.stock = Some(r),
+            Msg::StockToggle(on) => self.stock_install = on,
             Msg::Cancel => {
                 if let Some(job) = &self.job {
                     job.copy.cancel.store(true, Ordering::Relaxed);
@@ -234,10 +265,16 @@ impl Wizard {
             warning: Arc::default(),
             copies,
             extracts,
+            mods: self.step == Step::Mods && self.stock_install && matches!(&self.stock, Some(Ok(l)) if !l.is_empty()),
         };
         let (copy, extract, stage, result, warning) =
             (job.copy.clone(), job.extract.clone(), job.stage.clone(), job.result.clone(), job.warning.clone());
         let shortcut = self.shortcut && self.existing.is_none();
+        let asked = self.step == Step::Mods;
+        let stock = match &self.stock {
+            Some(Ok(list)) if asked && self.stock_install => list.clone(),
+            _ => Vec::new(),
+        };
         std::thread::spawn(move || {
             let run = || -> anyhow::Result<()> {
                 if copies && let Some(payload) = &payload {
@@ -259,6 +296,15 @@ impl Wizard {
                 if shortcut && let Err(e) = install::add_shortcut(&install) {
                     *warning.lock().unwrap() = Some(format!("Couldn't add the shortcut: {e:#}"));
                 }
+                stage.store(2, Ordering::Relaxed);
+                if asked {
+                    let dir = install.mods_dir();
+                    let got = remote::seed(&dir).and_then(|()| stock.iter().try_for_each(|r| remote::install(&dir, r).map(|_| ())));
+                    if let Err(e) = got {
+                        *warning.lock().unwrap() =
+                            Some(format!("Couldn't install the stock mods: {e:#}. You can get them from Mods > Get mods."));
+                    }
+                }
                 Ok(())
             };
             let r = run().map_err(|e| if install::is_canceled(&e) { "Canceled.".to_string() } else { format!("{e:#}") });
@@ -274,6 +320,7 @@ impl Wizard {
         let page = match self.step {
             Step::Location => self.location_page(),
             Step::Disc => self.disc_page(),
+            Step::Mods => self.mods_page(),
             Step::Installing => self.installing_page(),
             Step::Done => self.done_page(),
         };
@@ -407,9 +454,40 @@ impl Wizard {
             col = col.push(bar("Copying game files", self.shown[0], &job.copy, stage == 0, stage > 0));
         }
         if job.extracts {
-            col = col.push(bar("Extracting disc", self.shown[1], &job.extract, stage == 1, false));
+            col = col.push(bar("Extracting disc", self.shown[1], &job.extract, stage == 1, stage > 1));
         } else {
             col = col.push(text("Using the extracted folder you picked.").style(text::secondary));
+        }
+        if job.mods {
+            let detail = if stage > 1 { "Downloading" } else { "Waiting" };
+            col = col.push(row![text("Installing stock mods"), space::horizontal(), text(detail).size(13).style(text::secondary)]);
+        }
+        col.into()
+    }
+
+    fn mods_page(&self) -> Element<'_, Message> {
+        let mut col = column![text("Mods").size(26), text("Do you want to install the Dreambound stock mods?")].spacing(12);
+        match &self.stock {
+            None => col = col.push(text("Checking the mod repo...").style(text::secondary)),
+            Some(Err(_)) => {
+                col = col.push(
+                    text("Couldn't reach the mod repo. You can get the mods later from Mods > Get mods.").style(text::warning),
+                )
+            }
+            Some(Ok(list)) => {
+                col = col.push(
+                    checkbox(self.stock_install).label("Install the stock mods").on_toggle(|b| Message::Wizard(Msg::StockToggle(b))),
+                );
+                let mut mods = column![].spacing(8);
+                for r in list {
+                    let mut info = column![text(format!("{} {}", r.name, r.version))].spacing(2);
+                    if !r.description.is_empty() {
+                        info = info.push(text(r.description.as_str()).size(13).style(text::secondary));
+                    }
+                    mods = mods.push(info);
+                }
+                col = col.push(container(mods).padding(12).width(Fill).style(container::rounded_box));
+            }
         }
         col.into()
     }
@@ -440,8 +518,21 @@ impl Wizard {
                     r = r.push(back(!self.reading));
                 }
                 let ready = self.disc.is_some() && !self.reading;
-                let label = if self.existing.is_some() { "Set up disc" } else { "Install" };
+                let label = if self.asks_mods() {
+                    "Next"
+                } else if self.existing.is_some() {
+                    "Set up disc"
+                } else {
+                    "Install"
+                };
                 r = r.push(space::horizontal()).push(button(label).on_press_maybe(ready.then_some(w(Msg::Install))));
+            }
+            Step::Mods => {
+                let label = if self.existing.is_some() { "Set up disc" } else { "Install" };
+                r = r
+                    .push(back(true))
+                    .push(space::horizontal())
+                    .push(button(label).on_press_maybe(self.stock.is_some().then_some(w(Msg::Install))));
             }
             Step::Installing => {
                 r = r.push(space::horizontal()).push(button("Cancel").style(button::secondary).on_press(w(Msg::Cancel)));

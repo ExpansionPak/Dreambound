@@ -2,6 +2,7 @@
 
 pub mod install;
 pub mod pad;
+pub mod remote;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -58,6 +59,10 @@ pub struct Manifest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conflicts: Vec<String>,
     pub code: Option<Code>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep: Vec<String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -81,6 +86,7 @@ pub struct ModInfo {
     pub listed: bool,
     pub manifest: Option<Manifest>,
     pub has_files: bool,
+    pub has_textures: bool,
     pub has_code: bool,
     pub problems: Vec<String>,
     pub warnings: Vec<String>,
@@ -353,6 +359,7 @@ impl Mods {
             position,
             listed: self.listed.contains(&entry.id),
             has_files: folder.join("files").is_dir(),
+            has_textures: folder.join("textures").is_dir(),
             has_code: manifest.as_ref().and_then(|m| m.code.as_ref()).and_then(Code::for_this_os).is_some(),
             folder,
             manifest,
@@ -403,6 +410,10 @@ fn check(infos: &mut [ModInfo]) {
         }
         let mut files = Vec::new();
         walk(&info.folder.join("files"), "", &mut files);
+        // texture key is the file name, any subfolder
+        let mut textures = Vec::new();
+        walk(&info.folder.join("textures"), "", &mut textures);
+        files.extend(textures.iter().filter_map(|t| t.rsplit('/').next()).map(|n| format!("textures/{n}")));
         for f in files {
             if let Some(prev) = owners.insert(f.clone(), info.id.clone()) {
                 info.warnings.push(format!("overrides {prev} {f}"));

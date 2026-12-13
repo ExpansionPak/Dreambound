@@ -22,8 +22,16 @@ fn main() -> iced::Result {
         }
     }
     let found = install::find_install(install_arg);
-    iced::application(move || App::new(found.clone()), App::update, App::view)
+    iced::application(move || App::boot(found.clone()), App::update, App::view)
         .title("Dreambound")
+        .window(window::Settings {
+            #[cfg(target_os = "linux")]
+            platform_specific: window::settings::PlatformSpecific {
+                application_id: "dreambound".to_owned(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
         .subscription(App::subscription)
         .window_size((900.0, 600.0))
         .run()
@@ -50,6 +58,7 @@ pub enum Message {
     SetVideo(&'static str, &'static str),
     SetScale(f64),
     SetPrecompile(bool),
+    SetBackgroundInput(bool),
 }
 
 struct App {
@@ -64,6 +73,15 @@ struct App {
 }
 
 impl App {
+    fn boot(found: Option<Install>) -> (Self, Task<Message>) {
+        let mut app = Self::new(found);
+        let task = match (&app.wizard, app.mods.as_mut()) {
+            (None, Some(m)) => m.startup(),
+            _ => Task::none(),
+        };
+        (app, task)
+    }
+
     fn new(found: Option<Install>) -> Self {
         let wizard = match &found {
             None => Some(Wizard::fresh()),
@@ -119,13 +137,19 @@ impl App {
                     Some(Outcome::Main(i)) => {
                         self.wizard = None;
                         self.set_install(i);
+                        return self.mods.as_mut().map(|m| m.startup()).unwrap_or_else(Task::none);
                     }
                     Some(Outcome::Play(i)) => {
                         self.wizard = None;
                         self.set_install(i);
+                        let task = self.mods.as_mut().map(|m| m.startup()).unwrap_or_else(Task::none);
                         self.play();
+                        return task;
                     }
-                    Some(Outcome::Abort) => self.wizard = None,
+                    Some(Outcome::Abort) => {
+                        self.wizard = None;
+                        return self.mods.as_mut().map(|m| m.startup()).unwrap_or_else(Task::none);
+                    }
                     None => {}
                 }
                 self.now = Instant::now();
@@ -166,6 +190,14 @@ impl App {
             Message::SetPrecompile(on) => {
                 if let Some(i) = &self.install {
                     self.settings_error = match i.set_video_bool("precompile_shaders", on) {
+                        Ok(()) => String::new(),
+                        Err(e) => format!("Couldn't save: {e:#}"),
+                    };
+                }
+            }
+            Message::SetBackgroundInput(on) => {
+                if let Some(i) = &self.install {
+                    self.settings_error = match i.set_input_bool("background_input", on) {
                         Ok(()) => String::new(),
                         Err(e) => format!("Couldn't save: {e:#}"),
                     };
@@ -262,6 +294,9 @@ impl App {
             checkbox(install.video_bool("precompile_shaders").unwrap_or(false))
                 .label("Compile shaders before the game starts")
                 .on_toggle(Message::SetPrecompile),
+            checkbox(install.input_bool("background_input").unwrap_or(false))
+                .label("Controllers work while the game window isn't focused")
+                .on_toggle(Message::SetBackgroundInput),
             text("Changes apply the next time the game starts.").size(13).style(text::secondary),
             text(self.settings_error.as_str()).style(text::danger),
         ]
@@ -278,11 +313,17 @@ impl App {
             None => "Not set up".into(),
         };
         let enabled = self.mods.as_ref().map(|m| m.enabled()).unwrap_or(0);
-        let mods_line = match enabled {
+        let updates = self.mods.as_ref().map(|m| m.updates()).unwrap_or(0);
+        let mut mods_line = match enabled {
             0 => "None enabled".to_string(),
             1 => "1 enabled".to_string(),
             n => format!("{n} enabled"),
         };
+        match updates {
+            0 => {}
+            1 => mods_line.push_str(", 1 update available"),
+            n => mods_line.push_str(&format!(", {n} updates available")),
+        }
         let line = |label: &'static str, value: String, action: Element<'static, Message>| {
             row![text(label).width(110).style(text::secondary), text(value).width(Fill), action].spacing(12).align_y(Center)
         };

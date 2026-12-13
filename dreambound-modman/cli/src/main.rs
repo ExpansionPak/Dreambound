@@ -2,7 +2,7 @@
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
-use modman_core::{ModInfo, Mods, Paths, find_paths, launch};
+use modman_core::{ModInfo, Mods, Paths, find_paths, launch, remote};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -72,6 +72,20 @@ enum Command {
     Check,
     /// run the game
     Launch,
+    /// mod repos
+    Repos,
+    /// follow a github repo
+    RepoAdd { repo: String },
+    /// stop following a repo
+    RepoRemove { repo: String },
+    /// updates and new mods from repos
+    Updates,
+    /// install updates, all if no ids
+    Update { ids: Vec<String> },
+    /// install a mod from a repo
+    Get { id: String },
+    /// add the stock repo and install its mods
+    FirstBoot,
 }
 
 fn main() -> ExitCode {
@@ -160,6 +174,55 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 return Ok(ExitCode::from(2));
             }
         }
+        Command::Repos => {
+            let repos = remote::repos(&paths.mods_dir);
+            out(json!({ "ok": true, "repos": repos }), repos.join("\n"));
+        }
+        Command::RepoAdd { repo } => {
+            let repo = remote::add_repo(&paths.mods_dir, &repo)?;
+            out(json!({ "ok": true, "repo": repo }), format!("added {repo}"));
+        }
+        Command::RepoRemove { repo } => {
+            remote::remove_repo(&paths.mods_dir, &repo)?;
+            out(json!({ "ok": true, "removed": repo }), format!("removed {repo}"));
+        }
+        Command::Updates => {
+            let check = remote::check(&paths.mods_dir);
+            let mut lines: Vec<String> =
+                check.updates.iter().map(|u| format!("{} {} -> {}", u.name, u.from, u.remote.version)).collect();
+            lines.extend(check.available.iter().map(|r| format!("new: {} ({})", r.name, r.repo)));
+            lines.extend(check.errors.iter().map(|e| format!("error: {e}")));
+            let updates: Vec<Value> =
+                check.updates.iter().map(|u| json!({ "id": u.id, "from": u.from, "to": u.remote.version })).collect();
+            let available: Vec<Value> =
+                check.available.iter().map(|r| json!({ "id": r.id, "name": r.name, "version": r.version, "repo": r.repo })).collect();
+            let text = if lines.is_empty() { "up to date".into() } else { lines.join("\n") };
+            out(json!({ "ok": check.errors.is_empty(), "updates": updates, "available": available, "errors": check.errors }), text);
+        }
+        Command::Update { ids } => {
+            let check = remote::check(&paths.mods_dir);
+            if let Some(e) = check.errors.first() {
+                bail!("{e}");
+            }
+            let mut done = Vec::new();
+            for u in check.updates.iter().filter(|u| ids.is_empty() || ids.contains(&u.id)) {
+                remote::install(&paths.mods_dir, &u.remote)?;
+                done.push(format!("{} {} -> {}", u.id, u.from, u.remote.version));
+            }
+            let text = if done.is_empty() { "nothing to update".into() } else { done.join("\n") };
+            out(json!({ "ok": true, "updated": done }), text);
+        }
+        Command::Get { id } => {
+            let check = remote::check(&paths.mods_dir);
+            let found = check.available.iter().find(|r| r.id.as_deref() == Some(id.as_str()) || r.name == id);
+            let Some(r) = found else { bail!("{id} isn't in any repo, or is already installed") };
+            let installed = remote::install(&paths.mods_dir, r)?;
+            out(json!({ "ok": true, "id": installed }), format!("installed {installed} {}", r.version));
+        }
+        Command::FirstBoot => {
+            let done = remote::first_boot(&paths.mods_dir)?;
+            out(json!({ "ok": true, "installed": done }), format!("installed {}", done.join(", ")));
+        }
         Command::Launch => {
             let pid = launch(&paths)?;
             out(json!({ "ok": true, "pid": pid, "exe": paths.game_exe }), format!("started pid {pid}"));
@@ -224,6 +287,7 @@ fn info_text(m: &ModInfo) -> String {
         format!("position  {}", m.position + 1),
         format!("folder    {}", m.folder.display()),
         format!("files     {}", m.has_files),
+        format!("textures  {}", m.has_textures),
         format!("code      {}", m.has_code),
     ];
     if let Some(man) = &m.manifest {
