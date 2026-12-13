@@ -779,10 +779,24 @@ extern "C" void GX__InitTlutObj_80170f80(uint32_t oa, uint32_t da, uint32_t f, u
 }
 PPC_NATIVE_OVERRIDE_VOID(80170f80, GX__InitTlutObj_80170f80, (uint32_t oa, uint32_t da, uint32_t f, uint32_t e), (oa, da, f, e));
 
+// guest tlut obj words, read on the guest thread at load time
+struct TlutObjSnapshot {
+    uint32_t w0 = 0;
+    uint32_t w1 = 0;
+    uint16_t entries = 0;
+    bool valid = false;
+};
+
+static TlutObjSnapshot ReadTlutObjSnapshot(uint32_t oa) {
+    TlutObjSnapshot s;
+    try { s.w0 = Memory::Read32(oa); s.w1 = Memory::Read32(oa + 4u); s.entries = Memory::Read16(oa + 8u); s.valid = true; } catch (...) {}
+    return s;
+}
+
 // guest built tlut obj
-static void DecodeGuestTlutObj(uint32_t oa) {
-    uint32_t w0 = 0, w1 = 0; uint16_t entries = 0;
-    try { w0 = Memory::Read32(oa); w1 = Memory::Read32(oa + 4u); entries = Memory::Read16(oa + 8u); } catch (...) { return; }
+static void DecodeGuestTlutObj(uint32_t oa, const TlutObjSnapshot& snap) {
+    if (!snap.valid) return;
+    const uint32_t w0 = snap.w0, w1 = snap.w1; const uint16_t entries = snap.entries;
     if ((w1 >> 24) != 0x64u || entries == 0) {
         RT_LOGF(RT_TAG_GX, "GXLoadTlut: guest tlut obj 0x%08X not decodable (%08X %08X n=%u)\n", oa, w0, w1, entries);
         return;
@@ -797,10 +811,18 @@ static void DecodeGuestTlutObj(uint32_t oa) {
     MarkHostTlutObjConstructed(oa);
 }
 
-static void LoadTlutImpl(uint32_t oa, uint32_t tl) { std::lock_guard<std::mutex> guard(g_tlutObjMutex); if (tl >= kMaxTluts) { RT_LOGF(RT_TAG_GX, "GXLoadTlut: invalid TLUT index %u (oa=0x%08X)\n", tl, oa); return; } auto metaIt = g_TlutObjMeta.find(oa); if (metaIt != g_TlutObjMeta.end() && metaIt->second.dirty) { if (ValidateTlutData(oa, metaIt->second)) { GXTlutObj* rebuild = CreateHostTlutObj(oa); GXInitTlutObj(rebuild, GuestToHostPtr(metaIt->second.dataAddr), (GXTlutFmt)metaIt->second.format, metaIt->second.entries); MarkHostTlutObjConstructed(oa); } metaIt->second.dirty = false; } if (!IsHostTlutObjConstructed(oa)) DecodeGuestTlutObj(oa); GXTlutObj* obj = GetHostTlutObj(oa); GXLoadTlut(obj, (GXTlut)tl); }
+// struct rewritten by hand since the host obj was built
+static bool TlutSnapshotDiffers(const TlutObjMeta& meta, const TlutObjSnapshot& snap) {
+    if (!snap.valid || (snap.w1 >> 24) != 0x64u || snap.entries == 0) return false;
+    const uint32_t da = CanonicalizeGxMainRamAddress(0x80000000u | ((snap.w1 & 0x00FFFFFFu) << 5));
+    return da != meta.dataAddr || ((snap.w0 >> 10) & 3u) != meta.format || snap.entries != meta.entries;
+}
+
+static void LoadTlutImpl(uint32_t oa, uint32_t tl, const TlutObjSnapshot& snap) { std::lock_guard<std::mutex> guard(g_tlutObjMutex); if (tl >= kMaxTluts) { RT_LOGF(RT_TAG_GX, "GXLoadTlut: invalid TLUT index %u (oa=0x%08X)\n", tl, oa); return; } auto metaIt = g_TlutObjMeta.find(oa); if (metaIt != g_TlutObjMeta.end() && IsHostTlutObjConstructed(oa) && TlutSnapshotDiffers(metaIt->second, snap)) { static uint32_t rebuilt = 0; if (rebuilt++ < 4) RT_LOGF(RT_TAG_GX, "GXLoadTlut: tlut obj 0x%08X changed under us, rebuilt\n", oa); DecodeGuestTlutObj(oa, snap); metaIt = g_TlutObjMeta.find(oa); } if (metaIt != g_TlutObjMeta.end() && metaIt->second.dirty) { if (ValidateTlutData(oa, metaIt->second)) { GXTlutObj* rebuild = CreateHostTlutObj(oa); GXInitTlutObj(rebuild, GuestToHostPtr(metaIt->second.dataAddr), (GXTlutFmt)metaIt->second.format, metaIt->second.entries); MarkHostTlutObjConstructed(oa); } metaIt->second.dirty = false; } if (!IsHostTlutObjConstructed(oa)) DecodeGuestTlutObj(oa, snap); GXTlutObj* obj = GetHostTlutObj(oa); GXLoadTlut(obj, (GXTlut)tl); }
 
 extern "C" void GX__LoadTlut_80170fa8(uint32_t oa, uint32_t tl) {
-    GxWorker::Run([oa, tl] { LoadTlutImpl(oa, tl); });
+    const TlutObjSnapshot snap = ReadTlutObjSnapshot(oa);
+    GxWorker::Run([oa, tl, snap] { LoadTlutImpl(oa, tl, snap); });
     try { uint32_t gd = Memory::Read32(kGXDataPtrAddr); if (gd) Memory::Write16(gd + 2, 0); } RT_CATCH_FAIL(RT_TAG_GX, "GX__LoadTlut_80170fa8")
 }
 PPC_NATIVE_OVERRIDE_VOID(80170fa8, GX__LoadTlut_80170fa8, (uint32_t oa, uint32_t tl), (oa, tl));
