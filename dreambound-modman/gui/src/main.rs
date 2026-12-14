@@ -59,6 +59,8 @@ pub enum Message {
     SetScale(f64),
     SetPrecompile(bool),
     SetBackgroundInput(bool),
+    SetF10Menu(bool),
+    SetDebugOptions(bool),
 }
 
 struct App {
@@ -203,6 +205,22 @@ impl App {
                     };
                 }
             }
+            Message::SetF10Menu(on) => {
+                if let Some(i) = &self.install {
+                    self.settings_error = match i.set_video_bool("f10_menu", on) {
+                        Ok(()) => String::new(),
+                        Err(e) => format!("Couldn't save: {e:#}"),
+                    };
+                }
+            }
+            Message::SetDebugOptions(on) => {
+                if let Some(i) = &self.install {
+                    self.settings_error = match i.set_video_bool("debug_options", on) {
+                        Ok(()) => String::new(),
+                        Err(e) => format!("Couldn't save: {e:#}"),
+                    };
+                }
+            }
             Message::ChangeDisc => {
                 if let Some(i) = &self.install {
                     self.wizard = Some(Wizard::disc_only(i.clone(), true));
@@ -297,6 +315,12 @@ impl App {
             checkbox(install.input_bool("background_input").unwrap_or(false))
                 .label("Controllers work while the game window isn't focused")
                 .on_toggle(Message::SetBackgroundInput),
+            checkbox(install.video_bool("f10_menu").or(install.video_bool("debug_options")).unwrap_or(false))
+                .label("F10 menu")
+                .on_toggle(Message::SetF10Menu),
+            checkbox(install.video_bool("debug_options").unwrap_or(false))
+                .label("Debug options (F5/F7 savestates, debug overlay)")
+                .on_toggle(Message::SetDebugOptions),
             text("Changes apply the next time the game starts.").size(13).style(text::secondary),
             text(self.settings_error.as_str()).style(text::danger),
         ]

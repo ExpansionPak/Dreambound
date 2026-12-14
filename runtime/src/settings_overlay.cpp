@@ -128,6 +128,7 @@ bool g_showFps = RuntimeConfigFile::ShowFps(true);
 // The debug overlay is a hidden option: only `[video] debug_options = true` shows it, and without
 // that it stays off even if debug_overlay was saved as true earlier.
 const bool g_debugOptions = RuntimeConfigFile::DebugOptions(false);
+const bool g_f10Menu = RuntimeConfigFile::F10Menu(false);
 bool g_debugOverlay = g_debugOptions && RuntimeConfigFile::DebugOverlay(false);
 bool g_lateTickStart = RuntimeConfigFile::LateTickStart(false);
 bool g_forceAspect = RuntimeConfigFile::ForceAspectEnabled();
@@ -2080,7 +2081,7 @@ void HandleEvents(const AuroraEvent* events) noexcept {
         if (g_debugOptions && !g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_F7)) {
             Savestate::RequestLoad();
         }
-        if (g_debugOptions && !g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_F10)) {
+        if (g_f10Menu && !g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_F10)) {
             SetTopBarVisible(!g_topBarVisible);
             ApplyInputBlockState();
         }

@@ -59,6 +59,7 @@ struct RuntimeUserConfig {
     std::optional<bool> debugOverlay;
     // Unlocks the Advanced debug options in the settings overlay; hand-edited only.
     std::optional<bool> debugOptions;
+    std::optional<bool> f10Menu;
     std::optional<bool> lateTickStart;
     std::optional<bool> backgroundInput;
     std::optional<uint32_t> disabledPostProcessingPaths;
@@ -486,6 +487,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.showFps = FindConfigValue<bool>(document, "video", "show_fps");
     config.debugOverlay = FindConfigValue<bool>(document, "video", "debug_overlay");
     config.debugOptions = FindConfigValue<bool>(document, "video", "debug_options");
+    config.f10Menu = FindConfigValue<bool>(document, "video", "f10_menu");
     config.lateTickStart = FindConfigValue<bool>(document, "video", "late_tick_start");
     config.backgroundInput = FindConfigValue<bool>(document, "input", "background_input");
     config.textureReplacements = FindConfigValue<bool>(document, "video", "texture_replacements");
@@ -1078,6 +1080,11 @@ inline bool DebugOptions(bool fallback = false) {
     return Get().debugOptions.value_or(fallback);
 }
 
+// `[video] f10_menu`: F10 opens the menu, unset follows debug_options
+inline bool F10Menu(bool fallback = false) {
+    return Get().f10Menu.value_or(Get().debugOptions.value_or(fallback));
+}
+
 // `[input] background_input = true`: controllers drive the game while its window is unfocused
 inline bool BackgroundInput(bool fallback = false) {
     return Get().backgroundInput.value_or(fallback);
@@ -1197,6 +1204,9 @@ inline void LogLoadedConfig() {
             }
             if (config.debugOptions) {
                 std::cout << " debug_options=" << (*config.debugOptions ? "true" : "false");
+            }
+            if (config.f10Menu) {
+                std::cout << " f10_menu=" << (*config.f10Menu ? "true" : "false");
             }
             if (config.textureReplacements) {
                 std::cout << " texture_replacements=" << (*config.textureReplacements ? "true" : "false");
