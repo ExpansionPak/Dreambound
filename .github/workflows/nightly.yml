@@ -28,9 +28,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git tag -f nightly "$GITHUB_SHA"
-          git push -f origin refs/tags/nightly
-          gh release view nightly >/dev/null 2>&1 ||
-            gh release create nightly --prerelease --title "Nightly" --notes "rolling build"
-          gh release upload nightly dist/*.zip --clobber
-          gh release edit nightly --prerelease --notes "Bleeding edge build from ${GITHUB_SHA::7}. Untested, may break saves."
+          last=$(git ls-remote --tags origin 'refs/tags/nightly-*' | sed 's#.*refs/tags/nightly-##' | grep -E '^[0-9]+$' | sort -n | tail -1 || true)
+          tag="nightly-$(( ${last:--1} + 1 ))"
+          subject=$(git log -1 --format=%s)
+          printf '%s\n%s\n' "$GITHUB_SHA" "$subject" > dist/build.txt
+          gh release create "$tag" dist/*.zip dist/build.txt --prerelease --target "$GITHUB_SHA" \
+            --title "$tag" --notes "${GITHUB_SHA::7} $subject"
