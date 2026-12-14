@@ -64,6 +64,17 @@ pub enum Status {
     Update(Available),
 }
 
+#[derive(Debug)]
+struct NotFound;
+
+impl std::fmt::Display for NotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("not found on the update server")
+    }
+}
+
+impl std::error::Error for NotFound {}
+
 #[derive(Deserialize)]
 struct Release {
     tag_name: String,
@@ -119,9 +130,10 @@ pub fn set_channel(install: &Install, channel: Channel) -> Result<()> {
 
 fn api<T: for<'de> Deserialize<'de>>(agent: &ureq::Agent, path: &str) -> Result<T> {
     let url = format!("https://api.github.com/repos/{RELEASE_REPO}/{path}");
-    let text = get(agent, &url, "application/vnd.github+json")
-        .call()
-        .map_err(|e| anyhow!("can't reach the update server ({e})"))?
+    let text = get(agent, &url, "application/vnd.github+json").call().map_err(|e| match e {
+        ureq::Error::StatusCode(404) => anyhow!(NotFound),
+        e => anyhow!("can't reach the update server ({e})"),
+    })?
         .body_mut()
         .read_to_string()?;
     serde_json::from_str(&text).context("bad answer from the update server")
@@ -137,7 +149,7 @@ fn nightly_number(tag: &str) -> Option<u64> {
 
 fn pick(agent: &ureq::Agent, channel: Channel) -> Result<Release> {
     match channel {
-        Channel::Stable => api(agent, "releases/latest").map_err(|e| anyhow!("no stable release yet ({e:#})")),
+        Channel::Stable => api(agent, "releases/latest").map_err(|e| if e.is::<NotFound>() { anyhow!("no stable release yet") } else { e }),
         Channel::Experimental => {
             for page in 1..=5 {
                 let releases: Vec<Release> = api(agent, &format!("releases?per_page=100&page={page}"))?;
