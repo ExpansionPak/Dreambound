@@ -65,3 +65,6 @@ output.txt
 
 # Operating System
 .DS_Store
+
+/.tools
+/game-kirby/
