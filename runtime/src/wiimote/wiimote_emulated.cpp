@@ -8,6 +8,7 @@
 #include "guest_abi/guest_region.h"
 #include "discord_presence.h"
 #include "input_bindings.h"
+#include "mods.h"
 #include "runtime_config.h"
 #include "runtime_log.h"
 
@@ -15,7 +16,9 @@
 #include <SDL3/SDL_keyboard.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -37,7 +40,8 @@ constexpr size_t kSlots = 4;
 constexpr auto kReportInterval = std::chrono::milliseconds(10);
 constexpr auto kPadPollInterval = std::chrono::milliseconds(4);
 constexpr int kStickThreshold = 0x30;
-constexpr int kPointerDeadzone = 0x14;
+// pointer fields are c stick units x16
+constexpr int kPointerScale = 16;
 constexpr uint8_t kTriggerThreshold = 0x80;
 
 struct Input {
@@ -78,6 +82,58 @@ bool Unfocused() {
     return !background && SDL_GetKeyboardFocus() == nullptr;
 }
 
+// seconds since this slot's last sample, det mode one frame
+float PointerDt(size_t slot) {
+    if (GuestClock::Deterministic()) return 1.0f / 60.0f;
+    static std::mutex mutex;
+    static Clock::time_point last[kSlots]{};
+    std::lock_guard<std::mutex> lock(mutex);
+    const auto now = Clock::now();
+    const float dt = last[slot] == Clock::time_point{} ? 0.0f : std::chrono::duration<float>(now - last[slot]).count();
+    last[slot] = now;
+    return std::clamp(dt, 0.0f, 0.05f);
+}
+
+// c stick moves the pointer, relative, was the controller-aim mod
+constexpr float kAimRange = 110.0f;
+constexpr float kAimStickMax = 100.0f;
+constexpr float kAimDeadzone = 0.14f;
+constexpr float kAimCurve = 2.0f;
+// screen widths per second at full tilt
+constexpr float kAimSpeed = 0.6f;
+constexpr float kAimAspect = 16.0f / 9.0f;
+constexpr float kAimRampDelay = 0.2f;
+constexpr float kAimRampTime = 0.35f;
+constexpr float kAimRampBoost = 1.4f;
+constexpr float kAimFullTilt = 0.95f;
+
+struct Aim {
+    float x = 0.0f;
+    float y = 0.0f;
+    float tilt = 0.0f;
+};
+
+void AimPointer(size_t slot, const PADStatus& p, float dt, int& outX, int& outY) {
+    static Aim aims[kSlots];
+    Aim& a = aims[slot];
+    float sx = p.substickX / kAimStickMax;
+    float sy = -p.substickY / kAimStickMax;
+    const float mag = std::sqrt(sx * sx + sy * sy);
+    if (mag > kAimDeadzone) {
+        const float unit = std::min(mag, 1.0f);
+        const float m = std::pow((unit - kAimDeadzone) / (1.0f - kAimDeadzone), kAimCurve);
+        a.tilt = unit >= kAimFullTilt ? a.tilt + dt : 0.0f;
+        const float ramp = std::clamp((a.tilt - kAimRampDelay) / kAimRampTime, 0.0f, 1.0f);
+        const float speed = m * kAimSpeed * 2.0f * (1.0f + (kAimRampBoost - 1.0f) * ramp);
+        a.x = std::clamp(a.x + sx / mag * speed * dt, -1.0f, 1.0f);
+        a.y = std::clamp(a.y + sy / mag * speed * kAimAspect * dt, -1.0f, 1.0f);
+    } else {
+        a.tilt = 0.0f;
+    }
+    outX = static_cast<int>(std::lround(a.x * kAimRange * kPointerScale));
+    outY = static_cast<int>(std::lround(a.y * kAimRange * kPointerScale));
+}
+
 Input SampleHostInput(size_t slot) {
     Input in;
     if (InputBindings::InputBlocked() || Unfocused()) return in;
@@ -98,8 +154,15 @@ Input SampleHostInput(size_t slot) {
         if ((b & (PAD_TRIGGER_L | PAD_TRIGGER_R)) || p.triggerLeft > kTriggerThreshold ||
             p.triggerRight > kTriggerThreshold) in.buttons |= kA;
         if (b & PAD_BUTTON_START) in.buttons |= kPlus;
-        if (std::abs(p.substickX) > kPointerDeadzone || std::abs(p.substickY) > kPointerDeadzone) {
-            in.pointer = true; in.pointerX = p.substickX; in.pointerY = p.substickY;
+        int16_t px = 0, py = 0;
+        bool visible = false;
+        const float dt = PointerDt(slot);
+        const WcPad pad{p.stickX, p.stickY, p.substickX, p.substickY, p.triggerLeft, p.triggerRight, p.button};
+        if (Mods::PointerSource(static_cast<int>(slot), pad, dt, px, py, visible)) {
+            in.pointer = visible; in.pointerX = px; in.pointerY = py;
+        } else {
+            in.pointer = true;
+            AimPointer(slot, p, dt, in.pointerX, in.pointerY);
         }
     }
     if (slot == 0 && SDL_GetKeyboardFocus() != nullptr) {
@@ -335,7 +398,7 @@ private:
         // c stick pointer, two sensor bar dots
         int dots[2][2] = {{0x3FF, 0x3FF}, {0x3FF, 0x3FF}};
         if (m_ir && in.pointer) {
-            const int cx = 512 - in.pointerX * 3, cy = 384 + in.pointerY * 2;
+            const int cx = 512 - in.pointerX * 3 / kPointerScale, cy = 384 + in.pointerY * 2 / kPointerScale;
             dots[0][0] = std::clamp(cx - 100, 0, 1023); dots[0][1] = std::clamp(cy, 0, 767);
             dots[1][0] = std::clamp(cx + 100, 0, 1023); dots[1][1] = dots[0][1];
         }
