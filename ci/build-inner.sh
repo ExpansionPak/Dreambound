@@ -35,30 +35,27 @@ python3 ci/genkeep.py restore generated
 done_
 
 common=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DMKW_AURORA_DIR="$root/aurora-main" -DMKW_BUILD_PRODUCTS=ON
+    -DMKW_BUILD_PLATFORM_TESTS=OFF -DMKW_SETUP_VERSION="${BUILD_SHA:0:7}"
     -DMKW_TRANSLATED_SHARD_MANIFEST="$root/generated/build_shards/shards.cmake")
 
 step linux game
-if [[ ! -f build-linux/build.ninja ]]; then
-    mkdir -p build-linux
-    "$tc/clang" -O2 -c packaging/linux/glibc_compat.c -o build-linux/glibc_compat.o
-    cmake -S runtime -B build-linux "${common[@]}" \
+mkdir -p build-linux
+[[ -f build-linux/glibc_compat.o ]] || "$tc/clang" -O2 -c packaging/linux/glibc_compat.c -o build-linux/glibc_compat.o
+cmake -S runtime -B build-linux "${common[@]}" \
         -DCMAKE_C_COMPILER="$tc/clang" -DCMAKE_CXX_COMPILER="$tc/clang++" \
         -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=lld -static-libstdc++ -static-libgcc $root/build-linux/glibc_compat.o" \
         -DMKW_NATIVE_PREBUILT_DIR="$tools/squashfs-root/native-prebuilt" -DMKW_USE_PREBUILT_RUNTIME=ON
-fi
 ninja -C build-linux WiiCompiled
 done_
 
 step windows game
-if [[ ! -f build-windows/build.ninja ]]; then
-    PATH=$mingw/bin:$PATH cmake -S runtime -B build-windows "${common[@]}" \
+PATH=$mingw/bin:$PATH cmake -S runtime -B build-windows "${common[@]}" \
         -DCMAKE_TOOLCHAIN_FILE="$root/packaging/windows/llvm-mingw.cmake" -DLLVM_MINGW_DIR="$mingw" \
-        -DBUILD_SHARED_LIBS=OFF -DAURORA_SDL3_LINKAGE=static -DSDL_INSTALL=OFF \
+        -DBUILD_SHARED_LIBS=OFF -DAURORA_SDL3_PROVIDER=vendor -DAURORA_SDL3_LINKAGE=static -DSDL_INSTALL=OFF \
         -DCMAKE_C_FLAGS="-isystem $root/packaging/windows/include" \
         -DCMAKE_CXX_FLAGS="-isystem $root/packaging/windows/include" \
         -DCMAKE_EXE_LINKER_FLAGS=-static -DMKW_CPPWINRT_INCLUDE_DIR="$tools/cppwinrt" \
         -DMKW_USE_PREBUILT_RUNTIME=OFF
-fi
 PATH=$mingw/bin:$PATH ninja -C build-windows WiiCompiled
 done_
 
@@ -94,8 +91,28 @@ pack() {
     echo "$BUILD_SHA" > "$d/bin/build.txt"
     (cd "dist/$os" && python3 -m zipfile -c "$root/dist/Dreambound-$os-x64.zip" Dreambound)
 }
+deps() {
+    local os=$1 dir=dist/$1/Dreambound f lib bad=0
+    for f in "$dir/bin/KirbyRecomp"* "$dir/Dreambound"*; do
+        if [[ $os == windows ]]; then
+            libs=$("$mingw/bin/llvm-readobj" --coff-imports "$f" | awk '/Name: .*\.dll$/{print $2}' | sort -u)
+        else
+            libs=$("$mingw/bin/llvm-readobj" --needed-libs "$f" | awk '/\.so/{print $1}' | sort -u)
+        fi
+        for lib in $libs; do
+            l=${lib,,}
+            [[ $l =~ ^(api-ms-win-|ext-ms-win-) || -f "$dir/bin/$lib" ]] && continue
+            grep -qxF "$l" ci/system-libs-$os.txt && continue
+            echo "::error::$(basename "$f") needs $lib, not shipped and not a system library"
+            bad=1
+        done
+    done
+    return $bad
+}
 pack linux build-linux/WiiCompiled build-launcher-linux/release/Dreambound
 pack windows build-windows/WiiCompiled.exe build-launcher-windows/x86_64-pc-windows-gnullvm/release/Dreambound.exe \
     build-windows/webgpu_dawn.dll build-windows/dxcompiler.dll build-windows/dxil.dll
+deps linux
+deps windows
 ls -la dist/*.zip
 done_
