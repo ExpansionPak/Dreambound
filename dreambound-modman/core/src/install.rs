@@ -141,6 +141,21 @@ impl Install {
         })
     }
 
+    pub fn launcher_value(&self, key: &str) -> Option<String> {
+        let text = fs::read_to_string(self.config_path()).ok()?;
+        let doc: toml_edit::DocumentMut = text.parse().ok()?;
+        doc.get("launcher")?.get(key)?.as_str().map(str::to_string)
+    }
+
+    pub fn set_launcher_value(&self, key: &str, value: &str) -> Result<()> {
+        self.edit_config(|doc| {
+            if !doc.contains_key("launcher") {
+                doc["launcher"] = toml_edit::table();
+            }
+            doc["launcher"][key] = toml_edit::value(value);
+        })
+    }
+
     pub fn edit_config(&self, f: impl FnOnce(&mut toml_edit::DocumentMut)) -> Result<()> {
         let path = self.config_path();
         let text = match fs::read_to_string(&path) {

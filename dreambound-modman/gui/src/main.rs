@@ -3,9 +3,11 @@
 mod controls;
 mod gamepad;
 mod mods;
+mod updates;
 mod wizard;
 
 use iced::widget::{button, checkbox, column, container, pick_list, row, rule, space, text};
+use modman_core::update::Channel;
 use iced::{Center, Element, Fill, Subscription, Task, Theme, window};
 use modman_core::Paths;
 use modman_core::install::{self, Install};
@@ -50,6 +52,7 @@ pub enum Message {
     Frame(Instant),
     Wizard(wizard::Msg),
     Mods(mods::Msg),
+    Updates(updates::Msg),
     Controls(controls::Msg),
     Tab(Tab),
     Play,
@@ -68,6 +71,7 @@ struct App {
     wizard: Option<Wizard>,
     tab: Tab,
     mods: Option<mods::Mods>,
+    updates: Option<updates::Updates>,
     controls: controls::Controls,
     now: Instant,
     status: String,
@@ -77,10 +81,7 @@ struct App {
 impl App {
     fn boot(found: Option<Install>) -> (Self, Task<Message>) {
         let mut app = Self::new(found);
-        let task = match (&app.wizard, app.mods.as_mut()) {
-            (None, Some(m)) => m.startup(),
-            _ => Task::none(),
-        };
+        let task = if app.wizard.is_none() { app.startup() } else { Task::none() };
         (app, task)
     }
 
@@ -95,6 +96,7 @@ impl App {
             wizard,
             tab: Tab::Play,
             mods: None,
+            updates: None,
             controls: controls::Controls::new(PathBuf::new()),
             now: Instant::now(),
             status: String::new(),
@@ -108,8 +110,15 @@ impl App {
 
     fn set_install(&mut self, install: Install) {
         self.mods = Some(mods::Mods::new(Paths::for_install(&install)));
+        self.updates = Some(updates::Updates::new(install.clone()));
         self.controls.set_user_data(install.user_data());
         self.install = Some(install);
+    }
+
+    fn startup(&mut self) -> Task<Message> {
+        let mods = self.mods.as_mut().map(|m| m.startup()).unwrap_or_else(Task::none);
+        let updates = self.updates.as_mut().map(|u| u.check()).unwrap_or_else(Task::none);
+        Task::batch([mods, updates])
     }
 
     fn play(&mut self) {
@@ -139,18 +148,18 @@ impl App {
                     Some(Outcome::Main(i)) => {
                         self.wizard = None;
                         self.set_install(i);
-                        return self.mods.as_mut().map(|m| m.startup()).unwrap_or_else(Task::none);
+                        return self.startup();
                     }
                     Some(Outcome::Play(i)) => {
                         self.wizard = None;
                         self.set_install(i);
-                        let task = self.mods.as_mut().map(|m| m.startup()).unwrap_or_else(Task::none);
+                        let task = self.startup();
                         self.play();
                         return task;
                     }
                     Some(Outcome::Abort) => {
                         self.wizard = None;
-                        return self.mods.as_mut().map(|m| m.startup()).unwrap_or_else(Task::none);
+                        return self.startup();
                     }
                     None => {}
                 }
@@ -160,6 +169,11 @@ impl App {
             Message::Mods(msg) => {
                 if let Some(m) = &mut self.mods {
                     return m.update(msg);
+                }
+            }
+            Message::Updates(msg) => {
+                if let Some(u) = &mut self.updates {
+                    return u.update(msg);
                 }
             }
             Message::Controls(msg) => self.controls.update(msg, Instant::now()),
@@ -238,7 +252,7 @@ impl App {
             Some(w) => w.animating(now),
             None => self.tab == Tab::Controls && self.controls.animating(now),
         };
-        if animating {
+        if animating || self.updates.as_ref().is_some_and(|u| u.busy()) {
             subs.push(window::frames().map(Message::Frame));
         }
         if self.wizard.is_none() {
@@ -321,6 +335,16 @@ impl App {
             checkbox(install.video_bool("debug_options").unwrap_or(false))
                 .label("Debug options (F5/F7 savestates, debug overlay)")
                 .on_toggle(Message::SetDebugOptions),
+            row![
+                text("Update channel").width(160),
+                pick_list(Channel::ALL, self.updates.as_ref().map(|u| u.channel()), |c| Message::Updates(updates::Msg::SetChannel(c)))
+                    .width(320),
+            ]
+            .spacing(12)
+            .align_y(Center),
+            text("Stable gets releases, Experimental adds prereleases, Bleeding edge gets every build straight from CI.")
+                .size(13)
+                .style(text::secondary),
             text("Changes apply the next time the game starts.").size(13).style(text::secondary),
             text(self.settings_error.as_str()).style(text::danger),
         ]
@@ -348,10 +372,14 @@ impl App {
             1 => mods_line.push_str(", 1 update available"),
             n => mods_line.push_str(&format!(", {n} updates available")),
         }
+        let (version, notes) = match self.updates.as_ref().map(|u| u.view()) {
+            Some((value, action, notes)) => (Some((value, action)), notes),
+            None => (None, None),
+        };
         let line = |label: &'static str, value: String, action: Element<'static, Message>| {
             row![text(label).width(110).style(text::secondary), text(value).width(Fill), action].spacing(12).align_y(Center)
         };
-        column![
+        let mut col = column![
             space().height(20),
             button(text("Play").size(22)).padding([12, 48]).on_press_maybe(ready.then_some(Message::Play)),
             text(self.status.as_str()).style(text::secondary),
@@ -363,10 +391,14 @@ impl App {
             ),
             line("Disc", disc, button("Change disc").style(button::secondary).on_press(Message::ChangeDisc).into()),
             line("Mods", mods_line, button("Manage").style(button::secondary).on_press(Message::Tab(Tab::Mods)).into()),
-        ]
-        .spacing(12)
-        .align_x(Center)
-        .into()
+        ];
+        if let Some((value, action)) = version {
+            col = col.push(line("Version", value, action));
+        }
+        if let Some(notes) = notes {
+            col = col.push(notes);
+        }
+        col.spacing(12).align_x(Center).into()
     }
 }
 

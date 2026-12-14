@@ -137,7 +137,7 @@ pub fn remove_repo(mods_dir: &Path, repo: &str) -> Result<()> {
     save_repos(mods_dir, list)
 }
 
-fn agent() -> ureq::Agent {
+pub(crate) fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(60)))
         .user_agent("Dreambound")
@@ -145,7 +145,7 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
-fn get(agent: &ureq::Agent, url: &str, accept: &str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
+pub(crate) fn get(agent: &ureq::Agent, url: &str, accept: &str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
     let req = agent.get(url).header("Accept", accept);
     match std::env::var("GITHUB_TOKEN").ok().filter(|t| !t.is_empty()) {
         Some(token) => req.header("Authorization", format!("Bearer {token}")),

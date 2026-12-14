@@ -3,6 +3,7 @@
 pub mod install;
 pub mod pad;
 pub mod remote;
+pub mod update;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
