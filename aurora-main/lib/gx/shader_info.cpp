@@ -348,6 +348,12 @@ ShaderInfo build_shader_info(const ShaderConfig& config) noexcept {
       info.sampledTexCoords.set(tcg.embossSrc);
       info.lightingEnabled = true;
     }
+    // texgen from a color channel needs that channel's vertex output
+    if (tcg.src == GX_TG_COLOR0) {
+      info.sampledColorChannels.set(0);
+    } else if (tcg.src == GX_TG_COLOR1) {
+      info.sampledColorChannels.set(1);
+    }
   }
 
   info.uniformSize += info.loadsTevReg.count() * sizeof(Vec4<float>);
