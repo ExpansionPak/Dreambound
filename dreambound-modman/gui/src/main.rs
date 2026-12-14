@@ -6,7 +6,7 @@ mod mods;
 mod updates;
 mod wizard;
 
-use iced::widget::{button, checkbox, column, container, pick_list, row, rule, space, text};
+use iced::widget::{button, checkbox, column, container, pick_list, row, rule, space, stack, text};
 use modman_core::update::Channel;
 use iced::{Center, Element, Fill, Subscription, Task, Theme, window};
 use modman_core::Paths;
@@ -252,7 +252,7 @@ impl App {
             Some(w) => w.animating(now),
             None => self.tab == Tab::Controls && self.controls.animating(now),
         };
-        if animating || self.updates.as_ref().is_some_and(|u| u.busy()) {
+        if animating || self.updates.as_ref().is_some_and(|u| u.animating()) {
             subs.push(window::frames().map(Message::Frame));
         }
         if self.wizard.is_none() {
@@ -296,7 +296,11 @@ impl App {
             Tab::Controls => self.controls.view(self.now),
             Tab::Settings => self.settings_tab(),
         };
-        column![header, rule::horizontal(1), container(body).height(Fill)].spacing(12).padding(16).into()
+        let main: Element<'_, Message> = column![header, rule::horizontal(1), container(body).height(Fill)].spacing(12).padding(16).into();
+        match self.updates.as_ref().and_then(|u| u.modal(self.now)) {
+            Some(modal) => stack![main, modal].into(),
+            None => main,
+        }
     }
 
     fn settings_tab(&self) -> Element<'_, Message> {
@@ -372,10 +376,7 @@ impl App {
             1 => mods_line.push_str(", 1 update available"),
             n => mods_line.push_str(&format!(", {n} updates available")),
         }
-        let (version, notes) = match self.updates.as_ref().map(|u| u.view()) {
-            Some((value, action, notes)) => (Some((value, action)), notes),
-            None => (None, None),
-        };
+        let version = self.updates.as_ref().map(|u| u.line());
         let line = |label: &'static str, value: String, action: Element<'static, Message>| {
             row![text(label).width(110).style(text::secondary), text(value).width(Fill), action].spacing(12).align_y(Center)
         };
@@ -394,9 +395,6 @@ impl App {
         ];
         if let Some((value, action)) = version {
             col = col.push(line("Version", value, action));
-        }
-        if let Some(notes) = notes {
-            col = col.push(notes);
         }
         col.spacing(12).align_x(Center).into()
     }
