@@ -3,6 +3,7 @@
 #include "guest_abi/guest_region.h"
 #include "guest_abi/memory_access.h"
 #include "guest_hook_api.h"
+#include "music_attenuation.h"
 #include "wiimote/wiimote_emulated.h"
 
 #include <cstdint>
@@ -24,6 +25,9 @@ constexpr uint32_t kHeroHidUpdate = 0x804EE314;
 constexpr uint32_t kHeroHidAccel = 0x804EE7AC;
 // game counts a frame delta over 0.4g as shaking
 constexpr float kShakeSwing = 1.5f;
+
+// nw4r::snd::SoundPlayer::SetVolume(this, f1), bgm fades land here before the poll sees them
+constexpr uint32_t kSoundPlayerSetVolume = 0x80113FB0;
 uint32_t g_hidTick[4] = {};
 
 // ninja dojo: setsuna::input::InputManager::updateMain once a frame, Accessor(+0 channel)::isSwing / swingTime
@@ -115,6 +119,12 @@ bool OnSetsunaSwingTime(CpuContext* ctx, const GuestHooks::HookCall& call, void*
     return false;
 }
 
+bool OnSoundPlayerSetVolume(CpuContext* ctx, const GuestHooks::HookCall& call, void*)
+{
+    MusicAttenuation::SetSoundPlayerVolume(call.args[0], static_cast<float>(ctx->fpr[1].d));
+    return false;
+}
+
 } // namespace
 
 void Install()
@@ -129,6 +139,7 @@ void Install()
         {kGunShootDt, OnMinigameDt},
         {kSetsunaCt, OnMinigameCt},
         {kSetsunaDt, OnMinigameDt},
+        {kSoundPlayerSetVolume, OnSoundPlayerSetVolume},
     };
     for (const auto& h : hooks) {
         if (!GuestHooks::AddHook(h.address, GuestHooks::HookKind::Pre, h.fn)) {

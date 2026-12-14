@@ -151,7 +151,6 @@ SoundCategory KirbyCategoryForPlayer(size_t playerIndex) noexcept {
     switch (playerIndex) {
     case 0:  // P_BGM
     case 18: // P_STREAM
-    case 74: // P_Jingle
         return SoundCategory::Music;
     case 1:  // P_Game_Sys1
     case 2:  // P_Game_Sys2
