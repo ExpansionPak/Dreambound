@@ -313,6 +313,19 @@ uint32_t ApiCallGuest(WcCpu* cpu, uint32_t address, const uint32_t* args, int co
     return result;
 }
 
+std::mutex g_pointerMutex;
+WcPointerFn g_pointerFn = nullptr;
+void* g_pointerUser = nullptr;
+
+int ApiPointerSourceSet(const WcModInfo* self, WcPointerFn fn, void* user) {
+    std::lock_guard<std::mutex> lock(g_pointerMutex);
+    g_pointerFn = fn;
+    g_pointerUser = user;
+    RT_LOG(RT_TAG_MOD) << (self && self->id ? self->id : "?") << (fn ? " took" : " released")
+                       << " the gamepad pointer" << std::endl;
+    return 1;
+}
+
 const WcModApi kApi{
     WC_MOD_API_VERSION, sizeof(WcModApi),
     ApiHookAdd, ApiHookRemove, ApiCallOriginal,
@@ -324,7 +337,7 @@ const WcModApi kApi{
     ApiHostPointer, ApiPumpEvents, ApiCallGuest,
     ApiPresenceSet,
     ApiHookAddEx, ApiHookOwner, ApiExportFn, ApiImportFn,
-    ApiMenuAdd,
+    ApiMenuAdd, ApiPointerSourceSet,
 };
 
 const char* CurrentGameId() {
@@ -614,6 +627,13 @@ void LoadTextures() {
 std::vector<MenuEntry> Menus() {
     std::lock_guard<std::mutex> lock(g_menuMutex);
     return g_menus;
+}
+
+bool PointerSource(int slot, const WcPad& pad, float dt, int16_t& x, int16_t& y, bool& visible) {
+    std::lock_guard<std::mutex> lock(g_pointerMutex);
+    if (!g_pointerFn) return false;
+    visible = g_pointerFn(slot, &pad, dt, &x, &y, g_pointerUser) != 0;
+    return true;
 }
 
 } // namespace Mods

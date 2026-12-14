@@ -37,12 +37,25 @@ typedef struct WcInput {
     uint8_t shake;
     uint8_t pointer;
     uint8_t pad;
-    int16_t pointer_x;
+    int16_t pointer_x; // c stick units x16
     int16_t pointer_y;
 } WcInput;
 
 // det mode, once per frame, inputs latched
 typedef void (*WcFrameFn)(void* user);
+// gamepad on a slot, buttons = PAD_BUTTON_* bits
+typedef struct WcPad {
+    int8_t stick_x;
+    int8_t stick_y;
+    int8_t substick_x;
+    int8_t substick_y;
+    uint8_t trigger_l;
+    uint8_t trigger_r;
+    uint16_t buttons;
+} WcPad;
+// pointer for a gamepad slot, x right y up, c stick units x16, 0 = no pointer
+// dt seconds, det mode 1/60 once per frame
+typedef int (*WcPointerFn)(int slot, const WcPad* pad, float dt, int16_t* x, int16_t* y, void* user);
 // discord activity, null strings and 0 numbers keep the runtime's
 typedef struct WcPresence {
     const char* details;
@@ -141,6 +154,8 @@ typedef struct WcModApi {
     void* (*import_fn)(const char* name);
     // F10 bar, Mods menu; fn runs on the ui thread, queue game changes
     uint32_t (*menu_add)(const struct WcModInfo* self, const char* label, WcMenuFn fn, void* user);
+    // gamepad pointer, replaces the c stick mapping, null fn hands it back; last mod wins
+    int (*pointer_source_set)(const struct WcModInfo* self, WcPointerFn fn, void* user);
 } WcModApi;
 
 typedef struct WcModInfo {

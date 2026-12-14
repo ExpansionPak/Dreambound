@@ -31,4 +31,7 @@ struct MenuEntry {
 // F10 Mods menu
 std::vector<MenuEntry> Menus();
 
+// mod pointer for a gamepad slot, false = none registered
+bool PointerSource(int slot, const WcPad& pad, float dt, int16_t& x, int16_t& y, bool& visible);
+
 } // namespace Mods
