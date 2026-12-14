@@ -188,6 +188,7 @@ Input SampleHostInput(size_t slot) {
 }
 
 FrameInput::Input g_latched[FrameInput::kSlots]{};
+std::atomic<bool> g_shakeHeld[FrameInput::kSlots]{};
 
 Input ReadHostInput(size_t slot) {
     if (!GuestClock::Deterministic()) return SampleHostInput(slot);
@@ -294,6 +295,7 @@ public:
         if (!m_linked) return false;
         const auto now = GuestClock::Now();
         const Input in = ReadHostInput(m_slot);
+        g_shakeHeld[m_slot] = in.shake;
         // button changes skip the interval
         if (in.buttons == m_lastButtons && !m_resend && now - m_lastSent < kReportInterval) return false;
         const bool accelMode = m_mode == 0x31 || m_mode == 0x33 || m_mode == 0x35 || m_mode == 0x37;
@@ -532,6 +534,12 @@ void PublishPresence() {
 }
 
 } // namespace
+
+bool ShakeHeld(size_t slot) {
+    if (slot >= FrameInput::kSlots) return false;
+    if (GuestClock::Deterministic()) return g_latched[slot].shake != 0;
+    return g_shakeHeld[slot];
+}
 
 bool EmulatedEnabled() {
     static const bool enabled = [] {

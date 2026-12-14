@@ -9,6 +9,8 @@
 namespace Wiimote {
 
 bool EmulatedEnabled();
+// gamepad shake button on an emulated slot, frame latched in deterministic mode
+bool ShakeHeld(size_t slot);
 
 class CompositeHost final : public Bluetooth::RemoteHost {
 public:

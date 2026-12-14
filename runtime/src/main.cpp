@@ -1,3 +1,4 @@
+#include "kirby_fixes.h"
 #include "guest_clock.h"
 #include "savestate.h"
 #include <algorithm>
@@ -1388,6 +1389,7 @@ int RuntimeMain(int argc, char** argv) {
         SystemBridge::Initialize();
         TranslatedFunctionRegistry::Finalize();
         GuestHooks::InstallTraceHooksFromEnv();
+        KirbyFixes::Install();
         Mods::LoadEnabled();
 
         // Initialize Aurora (graphics backend)
