@@ -34,10 +34,30 @@ constexpr uint32_t kArchivePlayerOffset = 0x5BCu;
 constexpr uint32_t kSoundPlayersOffset = 0x34u;
 constexpr uint32_t kSoundPlayerVolumeOffset = 0x2Cu;
 constexpr uint32_t kSoundPlayerStride = 0x5Cu;
+// kirby: ExplicitSingleton<snd::SoundManager>, archive player inline at +400, nw4r SoundPlayer 100 bytes
+constexpr uint32_t kKirbySoundManagerPointer = 0x808C1D74u;
+constexpr uint32_t kKirbyArchivePlayerOffset = 400u;
+constexpr uint32_t kKirbySoundPlayersOffset = 64u;
+constexpr uint32_t kKirbySoundPlayerStride = 100u;
+// IUK.brsar has 79 players
+constexpr size_t kKirbySoundPlayerCount = 79;
 // The PAL revo_kart.brsar allocates 12 SoundPlayers, with player 11 being
 // PL_MAX rather than a playable bus. The game's PlayersVolumeMgr likewise
 // owns 11 volume tracks, so the usable buses are players 0 through 10.
-constexpr size_t kSoundPlayerCount = 11;
+constexpr size_t kMkwSoundPlayerCount = 11;
+constexpr size_t kSoundPlayerCount = kKirbySoundPlayerCount;
+
+bool IsKirby() noexcept {
+    return ::GuestRegion::Current() == ::GuestRegion::Id::Kirby;
+}
+
+size_t PlayerCount() noexcept {
+    return IsKirby() ? kKirbySoundPlayerCount : kMkwSoundPlayerCount;
+}
+
+uint32_t PlayerStride() noexcept {
+    return IsKirby() ? kKirbySoundPlayerStride : kSoundPlayerStride;
+}
 
 std::atomic<bool> g_enabled{false};
 std::atomic<bool> g_externalMediaPlaying{false};
@@ -97,8 +117,15 @@ bool ReadGuestFloat(uint32_t address, float& value) noexcept {
 }
 
 uint32_t ResolveSoundPlayerArray() noexcept {
-    if (::GuestRegion::Current() == ::GuestRegion::Id::Kirby) return 0; // mkw only
     uint32_t soundManager = 0;
+    if (IsKirby()) {
+        uint32_t players = 0;
+        if (!Memory::TryRead32(kKirbySoundManagerPointer, soundManager) || soundManager == 0 ||
+            !Memory::TryRead32(soundManager + kKirbyArchivePlayerOffset + kKirbySoundPlayersOffset, players)) {
+            return 0;
+        }
+        return players;
+    }
     uint32_t archivePlayer = 0;
     uint32_t soundPlayers = 0;
     if (!Memory::TryRead32(kSoundManagerPointer, soundManager) || soundManager == 0 ||
@@ -119,7 +146,31 @@ enum class SoundCategory {
     Voices,
 };
 
+// IUK.brsar player names
+SoundCategory KirbyCategoryForPlayer(size_t playerIndex) noexcept {
+    switch (playerIndex) {
+    case 0:  // P_BGM
+    case 18: // P_STREAM
+    case 74: // P_Jingle
+        return SoundCategory::Music;
+    case 1:  // P_Game_Sys1
+    case 2:  // P_Game_Sys2
+    case 3:  // P_Game_Sys3
+    case 19: // P_9kk_System1
+    case 20: // P_9kk_System2
+    case 24: // P_Warning
+    case 78: // P_SubMenu
+        return SoundCategory::Ui;
+    case 38: // P_2CONVOICE
+    case 63: // P_MahoVoice
+        return SoundCategory::Voices;
+    default:
+        return SoundCategory::SoundEffects;
+    }
+}
+
 SoundCategory CategoryForPlayer(size_t playerIndex) noexcept {
+    if (IsKirby()) return KirbyCategoryForPlayer(playerIndex);
     switch (playerIndex) {
     case 0:
         return SoundCategory::Music;
@@ -154,11 +205,11 @@ bool FindSoundPlayerIndex(uint32_t soundPlayer, uint32_t soundPlayerArray, size_
         return false;
     }
     const uint32_t offset = soundPlayer - soundPlayerArray;
-    if (offset % kSoundPlayerStride != 0) {
+    if (offset % PlayerStride() != 0) {
         return false;
     }
-    const size_t index = static_cast<size_t>(offset / kSoundPlayerStride);
-    if (index >= kSoundPlayerCount) {
+    const size_t index = static_cast<size_t>(offset / PlayerStride());
+    if (index >= PlayerCount()) {
         return false;
     }
     playerIndex = index;
@@ -166,7 +217,7 @@ bool FindSoundPlayerIndex(uint32_t soundPlayer, uint32_t soundPlayerArray, size_
 }
 
 float AppliedSoundPlayerVolume(size_t playerIndex, float requestedVolume, bool attenuated) noexcept {
-    if (playerIndex == 0 && attenuated) {
+    if (attenuated && CategoryForPlayer(playerIndex) == SoundCategory::Music) {
         return 0.0f;
     }
     return requestedVolume * CategoryVolume(playerIndex);
@@ -546,8 +597,8 @@ void TickGuest() noexcept {
         g_haveSoundPlayerVolumes.fill(false);
     }
 
-    for (size_t playerIndex = 0; playerIndex < kSoundPlayerCount; ++playerIndex) {
-        const uint32_t soundPlayer = soundPlayerArray + static_cast<uint32_t>(playerIndex) * kSoundPlayerStride;
+    for (size_t playerIndex = 0; playerIndex < PlayerCount(); ++playerIndex) {
+        const uint32_t soundPlayer = soundPlayerArray + static_cast<uint32_t>(playerIndex) * PlayerStride();
         float currentVolume = 0.0f;
         if (!ReadGuestFloat(soundPlayer + kSoundPlayerVolumeOffset, currentVolume)) {
             continue;
