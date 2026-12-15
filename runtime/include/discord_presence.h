@@ -42,6 +42,9 @@ struct JoinInfo {
 };
 
 void Initialize(const std::string& basicClientId, const std::string& basicTitle);
+// off drops the connection, discord clears the status
+void SetEnabled(bool enabled);
+bool Enabled();
 void SetClient(const std::string& clientId);
 void SetActivity(Activity activity);
 // runtime-owned presence

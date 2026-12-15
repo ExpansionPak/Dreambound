@@ -1,5 +1,6 @@
 #include "savestate.h"
 #include "settings_overlay.h"
+#include "discord_presence.h"
 #include "gx_worker.h"
 #include "audio_backend.h"
 #include "aurora_events.h"
@@ -1939,6 +1940,16 @@ void DrawTopBar() {
     if (ImGui::BeginMenu(audioMenuLabel.c_str())) {
         DrawAudioSettings();
         DrawRebindPrompt();
+        ImGui::EndMenu();
+    }
+
+    if (ImGui::BeginMenu("Discord")) {
+        bool discord = DiscordPresence::Enabled();
+        if (ImGui::Checkbox("Show what you're playing on Discord", &discord)) {
+            DiscordPresence::SetEnabled(discord);
+            RuntimeConfigFile::SetDiscordPresenceEnabled(discord);
+        }
+        ImGui::TextDisabled("Mods like rich-presence add detail on top of this.");
         ImGui::EndMenu();
     }
 

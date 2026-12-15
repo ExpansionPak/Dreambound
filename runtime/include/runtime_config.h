@@ -1151,6 +1151,11 @@ inline bool DiscordPresenceEnabled(bool fallback = true) {
     return Get().discordPresenceEnabled.value_or(fallback);
 }
 
+inline bool SetDiscordPresenceEnabled(bool value) {
+    Mutable().discordPresenceEnabled = value;
+    return WriteSetting("discord", "enabled", value ? "true" : "false");
+}
+
 inline std::string DiscordClientId(std::string fallback = "1543984562369990706") {
     return Get().discordClientId.value_or(std::move(fallback));
 }

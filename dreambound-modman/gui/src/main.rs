@@ -63,6 +63,7 @@ pub enum Message {
     SetPrecompile(bool),
     SetBackgroundInput(bool),
     SetF10Menu(bool),
+    SetDiscord(bool),
     SetDebugOptions(bool),
 }
 
@@ -219,6 +220,14 @@ impl App {
                     };
                 }
             }
+            Message::SetDiscord(on) => {
+                if let Some(i) = &self.install {
+                    self.settings_error = match i.set_config_bool("discord", "enabled", on) {
+                        Ok(()) => String::new(),
+                        Err(e) => format!("Couldn't save: {e:#}"),
+                    };
+                }
+            }
             Message::SetF10Menu(on) => {
                 if let Some(i) = &self.install {
                     self.settings_error = match i.set_video_bool("f10_menu", on) {
@@ -333,6 +342,9 @@ impl App {
             checkbox(install.input_bool("background_input").unwrap_or(false))
                 .label("Controllers work while the game window isn't focused")
                 .on_toggle(Message::SetBackgroundInput),
+            checkbox(install.config_bool("discord", "enabled").unwrap_or(true))
+                .label("Show what you're playing on Discord")
+                .on_toggle(Message::SetDiscord),
             checkbox(install.video_bool("f10_menu").or(install.video_bool("debug_options")).unwrap_or(false))
                 .label("F10 menu")
                 .on_toggle(Message::SetF10Menu),

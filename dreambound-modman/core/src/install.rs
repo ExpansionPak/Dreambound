@@ -117,6 +117,21 @@ impl Install {
         })
     }
 
+    pub fn config_bool(&self, table: &str, key: &str) -> Option<bool> {
+        let text = fs::read_to_string(self.config_path()).ok()?;
+        let doc: toml_edit::DocumentMut = text.parse().ok()?;
+        doc.get(table)?.get(key)?.as_bool()
+    }
+
+    pub fn set_config_bool(&self, table: &str, key: &str, value: bool) -> Result<()> {
+        self.edit_config(|doc| {
+            if !doc.contains_key(table) {
+                doc[table] = toml_edit::table();
+            }
+            doc[table][key] = toml_edit::value(value);
+        })
+    }
+
     pub fn input_bool(&self, key: &str) -> Option<bool> {
         let text = fs::read_to_string(self.config_path()).ok()?;
         let doc: toml_edit::DocumentMut = text.parse().ok()?;

@@ -79,6 +79,25 @@ public:
         ReconnectAndSendLocked();
     }
 
+    void SetEnabled(bool enabled) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (enabled_ == enabled) {
+            return;
+        }
+        enabled_ = enabled;
+        if (!enabled) {
+            CloseLocked();
+            return;
+        }
+        lastFailedConnectionAttempt_.reset();
+        ReconnectAndSendLocked();
+    }
+
+    bool Enabled() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return enabled_;
+    }
+
     void SetClient(const std::string& clientId) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!IsClientId(clientId)) {
@@ -241,7 +260,7 @@ private:
 
     void ReconnectAndSendLocked() {
         const std::string clientId = ActiveClientIdLocked();
-        if (clientId.empty() || !ConnectLocked()) {
+        if (!enabled_ || clientId.empty() || !ConnectLocked()) {
             return;
         }
         const std::string handshake = "{\"v\":1,\"client_id\":\"" + clientId + "\"}";
@@ -581,6 +600,7 @@ private:
     }
 
     std::mutex mutex_;
+    bool enabled_ = true;
     bool connected_ = false;
     bool customClient_ = false;
     std::optional<std::chrono::steady_clock::time_point> lastFailedConnectionAttempt_;
@@ -601,6 +621,14 @@ Client g_client;
 
 void Initialize(const std::string& basicClientId, const std::string& basicTitle) {
     g_client.Initialize(basicClientId, basicTitle);
+}
+
+void SetEnabled(bool enabled) {
+    g_client.SetEnabled(enabled);
+}
+
+bool Enabled() {
+    return g_client.Enabled();
 }
 
 void SetClient(const std::string& clientId) {

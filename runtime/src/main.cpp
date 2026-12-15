@@ -1378,14 +1378,13 @@ int RuntimeMain(int argc, char** argv) {
 
     try {
         RuntimeConfigFile::LogLoadedConfig();
-        if (RuntimeConfigFile::DiscordPresenceEnabled()) {
-            DiscordPresence::Initialize(::GuestRegion::Current() == ::GuestRegion::Id::Kirby
-                                            ? RuntimeConfigFile::DiscordClientId("1579294793886859306")
-                                            : RuntimeConfigFile::DiscordClientId(),
-                                        ::GuestRegion::Current() == ::GuestRegion::Id::Kirby
-                                            ? "Kirby's Return to Dream Land"
-                                            : "Mario Kart Wii");
-        }
+        DiscordPresence::SetEnabled(RuntimeConfigFile::DiscordPresenceEnabled());
+        DiscordPresence::Initialize(::GuestRegion::Current() == ::GuestRegion::Id::Kirby
+                                        ? RuntimeConfigFile::DiscordClientId("1579294793886859306")
+                                        : RuntimeConfigFile::DiscordClientId(),
+                                    ::GuestRegion::Current() == ::GuestRegion::Id::Kirby
+                                        ? "Kirby's Return to Dream Land"
+                                        : "Mario Kart Wii");
         SystemBridge::Initialize();
         TranslatedFunctionRegistry::Finalize();
         GuestHooks::InstallTraceHooksFromEnv();
