@@ -17,6 +17,7 @@ std::atomic<uint64_t> g_ns{0};
 std::mutex g_anchorMutex;
 Clock::time_point g_anchorWall = g_origin;
 uint64_t g_anchorNs = 0;
+double g_speed = 1.0;
 
 constexpr uint64_t kNudgeNs = 50;
 constexpr auto kMaxLag = std::chrono::milliseconds(100);
@@ -73,8 +74,13 @@ Clock::time_point Advance(Clock::time_point target)
         ns = targetNs;
     }
     std::lock_guard<std::mutex> lock(g_anchorMutex);
-    const auto wall = g_anchorWall + std::chrono::nanoseconds(ns - g_anchorNs);
     const auto now = Clock::now();
+    if (g_speed <= 0.0) {
+        g_anchorWall = now;
+        g_anchorNs = ns;
+        return now;
+    }
+    const auto wall = g_anchorWall + std::chrono::nanoseconds(static_cast<int64_t>((ns - g_anchorNs) / g_speed));
     if (now - wall > kMaxLag) {
         // too far behind, drop the debt
         g_anchorWall = now;
@@ -106,6 +112,15 @@ uint64_t ElapsedNs()
                            : static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                                        Clock::now() - g_origin)
                                                        .count());
+}
+
+void SetSpeed(double speed)
+{
+    const uint64_t ns = g_ns.load(std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(g_anchorMutex);
+    g_speed = speed;
+    g_anchorWall = Clock::now();
+    g_anchorNs = ns;
 }
 
 void SetElapsedNs(uint64_t ns)

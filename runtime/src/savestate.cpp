@@ -1,3 +1,4 @@
+#include "input_replay.h"
 #include "savestate.h"
 
 #include "abi_bridge.h"
@@ -603,7 +604,9 @@ void FrameBoundary()
 {
     if (GuestClock::Deterministic()) {
         FrameInput::Latch();
+        InputReplay::BeforeHooks();
         Mods::RunFrameHooks();
+        InputReplay::AfterHooks();
         RunDetTest();
     }
     SelfTest();

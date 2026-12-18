@@ -64,6 +64,7 @@ pub enum Message {
     SetBackgroundInput(bool),
     SetF10Menu(bool),
     SetDiscord(bool),
+    SetRecordInputs(bool),
     SetDebugOptions(bool),
 }
 
@@ -220,6 +221,14 @@ impl App {
                     };
                 }
             }
+            Message::SetRecordInputs(on) => {
+                if let Some(i) = &self.install {
+                    self.settings_error = match i.set_config_bool("debug", "record_inputs", on) {
+                        Ok(()) => String::new(),
+                        Err(e) => format!("Couldn't save: {e:#}"),
+                    };
+                }
+            }
             Message::SetDiscord(on) => {
                 if let Some(i) = &self.install {
                     self.settings_error = match i.set_config_bool("discord", "enabled", on) {
@@ -345,6 +354,9 @@ impl App {
             checkbox(install.config_bool("discord", "enabled").unwrap_or(true))
                 .label("Show what you're playing on Discord")
                 .on_toggle(Message::SetDiscord),
+            checkbox(install.config_bool("debug", "record_inputs").unwrap_or(true))
+                .label("Record inputs so crashes can be replayed")
+                .on_toggle(Message::SetRecordInputs),
             checkbox(install.video_bool("f10_menu").or(install.video_bool("debug_options")).unwrap_or(false))
                 .label("F10 menu")
                 .on_toggle(Message::SetF10Menu),

@@ -3,6 +3,7 @@
 #include "guest_flat_memory.h"
 #include <SDL3/SDL_events.h>
 #include "mods.h"
+#include "input_replay.h"
 #include "discord_presence.h"
 
 #include "guest_abi/cpu_context.h"
@@ -592,6 +593,11 @@ void LoadEnabled() {
     }
 
     g_loading = true;
+    std::string summary;
+    for (const Mod& mod : active) {
+        summary += (summary.empty() ? "" : " ") + mod.id + "@" + mod.version;
+    }
+    InputReplay::SetMods(summary);
     for (const Mod& mod : active) {
         RT_LOGF(RT_TAG_MOD, "%s %s loaded\n", mod.id.c_str(), mod.version.c_str());
         if (!mod.code.empty()) {

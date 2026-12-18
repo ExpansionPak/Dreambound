@@ -21,5 +21,7 @@ void Sleep(std::chrono::nanoseconds duration);
 void Nudge();
 uint64_t ElapsedNs();
 void SetElapsedNs(uint64_t ns);
+// det: wall pacing multiplier, 0 = unpaced
+void SetSpeed(double speed);
 
 } // namespace GuestClock

@@ -72,6 +72,7 @@
 #include "ppc_runtime.h"
 #include "aurora_events.h"
 #include "wiimote_host.h"
+#include "input_replay.h"
 #include "discord_presence.h"
 #include "steam_input_layout.h"
 #include "fiber_manager.h"
@@ -732,6 +733,10 @@ void WriteFatalLogImpl(std::string_view reason, std::string_view extraDetails = 
     out << "[runtime] timestamp(seconds): " << nowSecs << std::endl;
     out << "[runtime] game: " << GuestRegion::CurrentFacts().gameId << std::endl;
     out << "[runtime] entry: " << (g_lastEntryLabel.empty() ? "<unknown>" : g_lastEntryLabel) << std::endl;
+    InputReplay::Flush();
+    if (const auto replay = InputReplay::RecordingPath(); !replay.empty()) {
+        out << "[runtime] inputs since boot: " << RuntimeConfigFile::PathToUtf8(replay) << std::endl;
+    }
     if (!extraDetails.empty()) {
         out << "[runtime] details: " << extraDetails << std::endl;
     }
@@ -1294,6 +1299,7 @@ void SetRuntimeExitCode(int code) {
 // Global handler called via atexit() to flush buffers before any exit
 static void AtExitHandler() {
     SteamInputLayout::Release();
+    InputReplay::Flush();
     // End-of-run guest memory report. This runs before the fatal-report check
     // below because the counters describe the whole session and are just as
     // interesting after a crash as after a clean exit.
@@ -1385,6 +1391,21 @@ int RuntimeMain(int argc, char** argv) {
                                     ::GuestRegion::Current() == ::GuestRegion::Id::Kirby
                                         ? "Kirby's Return to Dream Land"
                                         : "Mario Kart Wii");
+        {
+            std::string replay;
+            double speed = 1.0;
+            for (int i = 1; i + 1 < argc; ++i) {
+                if (std::string_view(argv[i]) == "--replay") {
+                    replay = argv[i + 1];
+                } else if (std::string_view(argv[i]) == "--replay-speed") {
+                    speed = std::atof(argv[i + 1]);
+                }
+            }
+            if (replay.empty() && argc == 2 && std::string_view(argv[1]).ends_with(".dbreplay")) {
+                replay = argv[1];
+            }
+            InputReplay::Start(GetRunLogDirectory(), replay, speed);
+        }
         SystemBridge::Initialize();
         TranslatedFunctionRegistry::Finalize();
         GuestHooks::InstallTraceHooksFromEnv();

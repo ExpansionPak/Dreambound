@@ -86,6 +86,7 @@ struct RuntimeUserConfig {
     std::optional<bool> steamInputOverride;
     std::optional<uint32_t> steamInputAppId;
     std::optional<bool> discordPresenceEnabled;
+    std::optional<bool> recordInputs;
     // discord application id
     std::optional<std::string> discordClientId;
     std::optional<std::string> nandRoot;
@@ -527,6 +528,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
         config.steamInputAppId = *value;
     }
     config.discordPresenceEnabled = FindConfigValue<bool>(document, "discord", "enabled");
+    config.recordInputs = FindConfigValue<bool>(document, "debug", "record_inputs");
     config.discordClientId = FindConfigValue<std::string>(document, "discord", "client_id");
 
     config.nandRoot = FindConfigValue<std::string>(document, "paths", "nand_root");
@@ -1149,6 +1151,10 @@ inline std::filesystem::path ResolvedDvdRoot() {
 
 inline bool DiscordPresenceEnabled(bool fallback = true) {
     return Get().discordPresenceEnabled.value_or(fallback);
+}
+
+inline bool RecordInputs(bool fallback = true) {
+    return Get().recordInputs.value_or(fallback);
 }
 
 inline bool SetDiscordPresenceEnabled(bool value) {
