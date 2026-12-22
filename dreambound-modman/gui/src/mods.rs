@@ -1,5 +1,6 @@
-use iced::widget::{button, checkbox, column, container, row, rule, scrollable, space, text, text_input};
-use iced::{Center, Element, Fill, Subscription, Task, Theme, event, time, window};
+use crate::skin::{self, Tone, at, boxed, pop, skip};
+use iced::widget::{button, column, container, row, scrollable, space, stack, text, text_input};
+use iced::{Center, Color, Element, Fill, Subscription, Task, event, time, window};
 use modman_core::remote::{self, Check, Remote};
 use modman_core::{Fingerprint, ModInfo, Mods as ModList, Paths, fingerprint};
 use std::path::{Path, PathBuf};
@@ -247,135 +248,202 @@ impl Mods {
     }
 
     fn inner(&self) -> Element<'_, Msg> {
-        let get_style: fn(&Theme, button::Status) -> button::Style = if self.show_get { button::primary } else { button::secondary };
-        let top = row![
-            text(self.paths.mods_dir.display().to_string()).style(text::secondary),
-            space::horizontal(),
-            button("Get mods").style(get_style).on_press(Msg::ShowGet(!self.show_get)),
-            button("Refresh").style(button::secondary).on_press(Msg::Refresh),
-            button("Open folder").style(button::secondary).on_press(Msg::Open(self.paths.mods_dir.clone())),
-        ]
-        .spacing(8)
-        .align_y(Center);
-
-        let body: Element<'_, Msg> = if self.show_get {
-            container(self.get_view()).height(Fill).into()
-        } else {
+        // the toolbar moves up a little to make room for the updates banner
+        let banner = !self.check.updates.is_empty();
+        let mut layers: Vec<Element<'_, Msg>> = vec![skin::strip(
+            328.0,
+            if banner { 160.0 } else { 184.0 },
+            924.0,
             row![
-                container(self.list()).width(360),
-                rule::vertical(1),
-                container(self.details()).width(Fill).padding([0, 12]),
+                skip(self.paths.mods_dir.display().to_string(), 14.0, skin::BROWN).width(Fill),
+                skin::small(if self.show_get { "Installed" } else { "Get mods" }, Tone::Gold, Some(Msg::ShowGet(!self.show_get))),
+                skin::small("Refresh", Tone::Blue, Some(Msg::Refresh)),
+                skin::small("Open folder", Tone::Blue, Some(Msg::Open(self.paths.mods_dir.clone()))),
             ]
-            .height(Fill)
-            .into()
-        };
-
-        let creatable = !self.new_id.trim().is_empty();
-        let bottom = row![
-            button("Install zip").style(button::secondary).on_press(Msg::PickZip),
-            button("Install folder").style(button::secondary).on_press(Msg::PickFolder),
-            space::horizontal(),
-            text_input("new mod id", &self.new_id).on_input(Msg::NewId).on_submit(Msg::Create).width(180),
-            checkbox(self.new_code).label("code").on_toggle(Msg::NewCode),
-            button("Create").on_press_maybe(creatable.then_some(Msg::Create)),
-        ]
-        .spacing(8)
-        .align_y(Center);
-
-        let mut page = column![top].spacing(10);
-        if !self.check.updates.is_empty() {
+            .spacing(8)
+            .align_y(Center),
+        )];
+        if banner {
             let list: Vec<String> =
-                self.check.updates.iter().map(|u| format!("{} {} -> {}", u.name, u.from, u.remote.version)).collect();
-            page = page.push(
+                self.check.updates.iter().map(|u| format!("{} {} → {}", u.name, u.from, u.remote.version)).collect();
+            layers.push(at(308.0, 184.0, skin::tex::<Msg>(&skin::BANNER, 948.0, 50.0)));
+            layers.push(skin::strip(
+                330.0,
+                209.0,
+                904.0,
                 row![
-                    text(format!("Mod updates available: {}", list.join(", "))).width(Fill),
-                    button("Update all").on_press_maybe(self.busy.is_none().then_some(Msg::UpdateAll)),
+                    pop(format!("Mod updates available: {}", list.join(", ")), 16.0, Color::from_rgb8(0x5a, 0x3a, 0x00)).width(Fill),
+                    skin::small("Update all", Tone::Blue, self.busy.is_none().then_some(Msg::UpdateAll)),
                 ]
                 .spacing(8)
                 .align_y(Center),
-            );
+            ));
+        }
+        let (y, h) = (236.0, 380.0);
+        if self.show_get {
+            layers.push(skin::window(&skin::PANEL_WIDE, 22.0, y, 1236.0, h, pop("Get mods", 24.0, skin::BAND_TEXT).into()));
+            layers.push(skin::inside(22.0, y, 1236.0, h, self.get_view()));
+        } else if self.mods.is_empty() {
+            layers.push(skin::window(&skin::PANEL_WIDE, 22.0, y, 1236.0, h, pop("Mods", 24.0, skin::BAND_TEXT).into()));
+            layers.push(skin::inside(
+                22.0,
+                y,
+                1236.0,
+                h,
+                container(
+                    column![
+                        skin::star::<Msg>(false, 72.0),
+                        pop("No mods yet", 26.0, skin::BROWN),
+                        skip("Get some from a repo, or install a zip or folder below.", 16.0, skin::MUTED),
+                        skin::small("Get mods", Tone::Gold, Some(Msg::ShowGet(true))),
+                    ]
+                    .spacing(12)
+                    .align_x(Center),
+                )
+                .center(Fill),
+            ));
+        } else {
+            layers.push(boxed(22.0, y + 3.0, 610.0, h - 7.0, self.list()));
+            let title: Element<'_, Msg> = match self.selected.as_ref().and_then(|id| self.mods.iter().find(|m| &m.id == id)) {
+                Some(m) => row![pop(m.display_name(), 24.0, skin::BAND_TEXT), skip(m.version(), 16.0, skin::BAND_TEXT)]
+                    .spacing(8)
+                    .align_y(Center)
+                    .into(),
+                None => pop("Details", 24.0, skin::BAND_TEXT).into(),
+            };
+            layers.push(skin::window(&skin::PANEL_MODS, 638.0, y, 620.0, h, title));
+            layers.push(skin::inside(638.0, y, 620.0, h, self.details()));
         }
         let status = self.busy.as_deref().unwrap_or(self.status.as_str());
-        page.push(column![
-            rule::horizontal(1),
-            body,
-            rule::horizontal(1),
-            bottom,
-            text(status).size(13).style(text::secondary),
-        ]
-        .spacing(10))
-        .padding(12)
-        .into()
+        layers.push(skin::strip(30.0, 638.0, 840.0, skip(status, 14.0, skin::BROWN)));
+        let creatable = !self.new_id.trim().is_empty();
+        layers.push(skin::foot(
+            row![
+                skin::small("Install zip", Tone::Gold, Some(Msg::PickZip)),
+                skin::small("Install folder", Tone::Gold, Some(Msg::PickFolder)),
+                text_input("new mod id", &self.new_id)
+                    .on_input(Msg::NewId)
+                    .on_submit(Msg::Create)
+                    .width(170)
+                    .padding([5, 12])
+                    .size(14)
+                    .style(skin::field),
+                button(row![skin::star::<Msg>(self.new_code, 22.0), pop("Code", 15.0, skin::BROWN)].spacing(4).align_y(Center))
+                    .padding(2)
+                    .style(skin::clear)
+                    .on_press(Msg::NewCode(!self.new_code)),
+                skin::small("Create", Tone::Blue, creatable.then_some(Msg::Create)),
+            ]
+            .spacing(8)
+            .align_y(Center),
+        ));
+        stack(layers).into()
     }
 
     fn get_view(&self) -> Element<'_, Msg> {
-        let mut col = column![text("Repos").size(18)].spacing(8);
+        let mut col = column![pop("Repos", 18.0, skin::GOLD_TEXT)].spacing(8);
         for repo in remote::repos(&self.paths.mods_dir) {
             col = col.push(
-                row![
-                    text(repo.clone()).width(Fill),
-                    button("Remove").style(button::secondary).on_press(Msg::RemoveRepo(repo)),
-                ]
-                .spacing(8)
-                .align_y(Center),
+                row![skip(repo.clone(), 14.5, skin::BROWN).width(Fill), skin::small("Remove", Tone::Red, Some(Msg::RemoveRepo(repo)))]
+                    .spacing(8)
+                    .align_y(Center),
             );
         }
         let addable = !self.repo_input.trim().is_empty();
         col = col.push(
             row![
-                text_input("github.com/owner/repo", &self.repo_input).on_input(Msg::RepoInput).on_submit(Msg::AddRepo),
-                button("Add").on_press_maybe(addable.then_some(Msg::AddRepo)),
-                button("Check for updates").style(button::secondary).on_press_maybe(self.busy.is_none().then_some(Msg::CheckUpdates)),
+                text_input("github.com/owner/repo", &self.repo_input)
+                    .on_input(Msg::RepoInput)
+                    .on_submit(Msg::AddRepo)
+                    .padding([5, 12])
+                    .size(14)
+                    .style(skin::field),
+                skin::small("Add", Tone::Gold, addable.then_some(Msg::AddRepo)),
+                skin::small("Check for updates", Tone::Blue, self.busy.is_none().then_some(Msg::CheckUpdates)),
             ]
             .spacing(8)
             .align_y(Center),
         );
         for e in &self.check.errors {
-            col = col.push(text(e.as_str()).style(text::danger));
+            col = col.push(skip(e.as_str(), 14.5, skin::RED));
         }
-        col = col.push(space().height(8)).push(text("Not installed").size(18));
+        col = col.push(space().height(4)).push(pop("Not installed", 18.0, skin::GOLD_TEXT));
         if self.check.available.is_empty() {
-            col = col.push(text("Nothing new.").style(text::secondary));
+            col = col.push(skip("Nothing new.", 14.5, skin::MUTED));
         }
         for r in &self.check.available {
-            let mut info = column![text(format!("{} {}", r.name, r.version))].spacing(2);
+            let mut info = column![pop(format!("{} {}", r.name, r.version), 17.0, skin::BROWN)].spacing(2);
             if !r.description.is_empty() {
-                info = info.push(text(r.description.as_str()).size(13));
+                info = info.push(skip(r.description.as_str(), 14.5, skin::BROWN));
             }
-            info = info.push(text(r.repo.as_str()).size(12).style(text::secondary));
+            info = info.push(skip(r.repo.as_str(), 13.0, skin::MUTED));
             col = col.push(
-                row![
-                    info.width(Fill),
-                    button("Install").on_press_maybe(self.busy.is_none().then(|| Msg::Get(r.clone()))),
-                ]
-                .spacing(8)
-                .align_y(Center),
+                container(
+                    row![info.width(Fill), skin::small("Install", Tone::Blue, self.busy.is_none().then(|| Msg::Get(r.clone())))]
+                        .spacing(8)
+                        .align_y(Center),
+                )
+                .padding([6, 10])
+                .style(skin::note),
             );
         }
-        scrollable(col).into()
+        scrollable(col.padding(iced::Padding { right: 12.0, ..Default::default() })).into()
     }
 
     fn list(&self) -> Element<'_, Msg> {
-        if self.mods.is_empty() {
-            return text("no mods").style(text::secondary).into();
-        }
         let count = self.mods.len();
-        let mut list = column![].spacing(2);
+        let mut list = column![].spacing(8).padding(iced::Padding { top: 2.0, bottom: 4.0, left: 6.0, right: 14.0 });
+        let nudge = |label: &'static str, msg: Option<Msg>| {
+            button(container(text(label).size(12).line_height(1.0).color(Color::WHITE)).center(24)).padding(0).on_press_maybe(msg).style(|_, status| {
+                skin::solid(
+                    Color::from_rgba8(0xff, 0xff, 0xff, 0.22),
+                    Color::from_rgba8(0xff, 0xff, 0xff, 0.4),
+                    Color::TRANSPARENT,
+                    12.0,
+                    0.0,
+                    status,
+                )
+            })
+        };
         for m in &self.mods {
             let id = m.id.clone();
-            let style: fn(&Theme, button::Status) -> button::Style =
-                if self.selected.as_ref() == Some(&m.id) { button::primary } else { button::text };
-            let label = format!("{}. {} {} {}", m.position + 1, m.display_name(), m.version(), m.mark());
+            let selected = self.selected.as_ref() == Some(&m.id);
             let toggle_id = id.clone();
+            let star = button(skin::star::<Msg>(m.enabled, 32.0))
+                .padding(0)
+                .style(skin::clear)
+                .on_press(Msg::Toggle(toggle_id, !m.enabled));
+            let mut name = row![
+                pop(format!("{}.", m.position + 1), 15.0, Color::from_rgba8(0xff, 0xff, 0xff, 0.8)),
+                pop(m.display_name(), 18.0, Color::WHITE),
+                skip(m.version(), 14.0, Color::from_rgba8(0xff, 0xff, 0xff, 0.85)),
+            ]
+            .spacing(6)
+            .align_y(Center)
+            .width(Fill);
+            if self.check.updates.iter().any(|u| u.id == m.id) {
+                name = name.push(skin::chip::<Msg>("Update".into(), skin::GOLD));
+            }
+            let mark = m.mark();
+            if !mark.is_empty() {
+                name = name.push(pop(mark, 13.0, Color::WHITE));
+            }
             list = list.push(
-                row![
-                    checkbox(m.enabled).on_toggle(move |on| Msg::Toggle(toggle_id.clone(), on)),
-                    button(text(label.trim_end().to_string())).width(Fill).style(style).on_press(Msg::Select(id.clone())),
-                    button("↑").style(button::text).on_press_maybe((m.position > 0).then(|| Msg::Move(id.clone(), m.position - 1))),
-                    button("↓").style(button::text).on_press_maybe((m.position + 1 < count).then(|| Msg::Move(id.clone(), m.position + 1))),
-                ]
-                .spacing(4)
-                .align_y(Center),
+                button(
+                    row![
+                        star,
+                        name,
+                        nudge("▲", (m.position > 0).then(|| Msg::Move(id.clone(), m.position - 1))),
+                        nudge("▼", (m.position + 1 < count).then(|| Msg::Move(id.clone(), m.position + 1))),
+                    ]
+                    .spacing(8)
+                    .align_y(Center),
+                )
+                .width(Fill)
+                .height(44)
+                .padding([4, 12])
+                .style(skin::list_pill(selected, !m.enabled))
+                .on_press(Msg::Select(id.clone())),
             );
         }
         scrollable(list).into()
@@ -383,49 +451,53 @@ impl Mods {
 
     fn details(&self) -> Element<'_, Msg> {
         let Some(m) = self.selected.as_ref().and_then(|id| self.mods.iter().find(|m| &m.id == id)) else {
-            return space().into();
+            return container(skip("Pick a mod on the left to see it here.", 16.0, skin::MUTED)).center(Fill).into();
         };
-        let mut col = column![
-            text(format!("{} {}", m.display_name(), m.version())).size(22),
-            text(m.id.as_str()).style(text::secondary),
-        ]
-        .spacing(6);
+        let mut col = column![skip(m.id.as_str(), 13.0, skin::MUTED)].spacing(7);
         if let Some(man) = &m.manifest {
             if let Some(d) = &man.description {
-                col = col.push(text(d.as_str()));
+                col = col.push(skip(d.as_str(), 15.5, skin::BROWN));
             }
-            for (label, list) in [("by", &man.authors), ("needs", &man.depends), ("conflicts with", &man.conflicts)] {
+            for (label, list) in [("By", &man.authors), ("Needs", &man.depends), ("Conflicts with", &man.conflicts)] {
                 if !list.is_empty() {
-                    col = col.push(text(format!("{label} {}", list.join(", "))));
+                    col = col.push(row![pop(label, 14.5, skin::GOLD_TEXT), skip(list.join(", "), 14.5, skin::BROWN)].spacing(6).align_y(Center));
                 }
             }
         }
         let parts: Vec<&str> = [(m.has_files, "files"), (m.has_textures, "textures"), (m.has_code, "code")].iter().filter(|p| p.0).map(|p| p.1).collect();
         if !parts.is_empty() {
-            col = col.push(text(format!("has {}", parts.join(" + "))));
+            col = col.push(row![pop("Has", 14.5, skin::GOLD_TEXT), skip(parts.join(" + "), 14.5, skin::BROWN)].spacing(6).align_y(Center));
         }
         for p in &m.problems {
-            col = col.push(text(p.as_str()).style(text::danger));
+            col = col.push(skip(p.as_str(), 14.5, skin::RED));
         }
         for w in &m.warnings {
-            col = col.push(text(w.as_str()).style(text::warning));
+            col = col.push(skip(w.as_str(), 14.5, Color::from_rgb8(0xa0, 0x6a, 0x00)));
         }
         if let Some(u) = self.check.updates.iter().find(|u| u.id == m.id) {
             col = col.push(
-                button(text(format!("Update to {}", u.remote.version)))
-                    .on_press_maybe(self.busy.is_none().then(|| Msg::UpdateOne(m.id.clone()))),
+                container(
+                    row![
+                        skin::star::<Msg>(true, 26.0),
+                        skip(format!("Version {} is ready.", u.remote.version), 14.5, skin::BROWN).width(Fill),
+                        skin::small(format!("Update to {}", u.remote.version), Tone::Blue, self.busy.is_none().then(|| Msg::UpdateOne(m.id.clone()))),
+                    ]
+                    .spacing(8)
+                    .align_y(Center),
+                )
+                .padding([6, 10])
+                .style(skin::note),
             );
         }
-        let remove = if self.confirm_remove { "Confirm" } else { "Remove" };
-        col.push(space().height(8))
-            .push(
-                row![
-                    button("Open").style(button::secondary).on_press(Msg::Open(m.folder.clone())),
-                    button(remove).style(button::danger).on_press(Msg::Remove(m.id.clone())),
-                ]
-                .spacing(8),
-            )
-            .into()
+        let remove = if self.confirm_remove { "Confirm remove" } else { "Remove" };
+        let col = col.push(
+            row![
+                skin::small("Open", Tone::Blue, Some(Msg::Open(m.folder.clone()))),
+                skin::small(remove, Tone::Red, Some(Msg::Remove(m.id.clone()))),
+            ]
+            .spacing(8),
+        );
+        scrollable(col).width(Fill).into()
     }
 }
 

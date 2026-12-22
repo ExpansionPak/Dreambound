@@ -1,7 +1,10 @@
-use crate::gamepad::{self, Device};
-use iced::widget::{button, column, container, row, rule, scrollable, space, text};
+use crate::gamepad::{self, Device, State};
+use crate::pads;
+use crate::skin::{self, Tone, at, boxed, pop, skip};
+use iced::widget::{button, column, container, row, rule, scrollable, space, stack};
 use iced::{Center, Color, Element, Fill, Theme};
 use modman_core::pad::{self, NATIVE_INVALID, PAD_L, PAD_R, Profile, profile_path};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -33,6 +36,7 @@ pub enum Msg {
 pub struct Controls {
     user_data: PathBuf,
     devices: Vec<Device>,
+    live: HashMap<u32, State>,
     selected: Option<u32>,
     profile: Option<Profile>,
     capture: Option<u32>,
@@ -48,6 +52,7 @@ impl Controls {
         Self {
             user_data,
             devices: Vec::new(),
+            live: HashMap::new(),
             selected: None,
             profile: None,
             capture: None,
@@ -62,10 +67,6 @@ impl Controls {
     pub fn set_user_data(&mut self, user_data: PathBuf) {
         self.user_data = user_data;
         self.load();
-    }
-
-    pub fn animating(&self, now: Instant) -> bool {
-        self.capture.is_some() || self.flash.is_some_and(|(_, t)| now.duration_since(t) < FLASH)
     }
 
     fn device(&self) -> Option<&Device> {
@@ -107,6 +108,7 @@ impl Controls {
             Msg::Pad(gamepad::Event::Started) => {
                 self.reselect = self.device().map(|d| (d.name.clone(), d.vid, d.pid)).or(self.reselect.take());
                 self.devices.clear();
+                self.live.clear();
                 self.selected = None;
                 self.capture = None;
             }
@@ -126,10 +128,14 @@ impl Controls {
             }
             Msg::Pad(gamepad::Event::Removed(id)) => {
                 self.devices.retain(|x| x.id != id);
+                self.live.remove(&id);
                 if self.selected == Some(id) {
                     self.selected = self.devices.first().map(|d| d.id);
                     self.load();
                 }
+            }
+            Msg::Pad(gamepad::Event::State(id, state)) => {
+                self.live.insert(id, state);
             }
             Msg::Pad(gamepad::Event::Failed(e)) => self.failed = Some(e),
             Msg::Pad(gamepad::Event::Button(id, native)) => {
@@ -176,91 +182,207 @@ impl Controls {
     }
 
     pub fn view(&self, now: Instant) -> Element<'_, crate::Message> {
+        let notice = |title: &'static str, line: String, note: Option<&'static str>, red: bool| -> Element<'_, crate::Message> {
+            stack![
+                skin::window(&skin::PANEL_SETUP, 300.0, 200.0, 680.0, 372.0, pop(title, 24.0, skin::BAND_TEXT).into()),
+                skin::inside(
+                    300.0,
+                    200.0,
+                    680.0,
+                    372.0,
+                    container(
+                        column![
+                            skin::tex::<crate::Message>(&skin::PAD_XBOX, 230.0, 150.0).content_fit(iced::ContentFit::Contain).opacity(0.55_f32),
+                            skip(line, 17.0, if red { skin::RED } else { skin::BROWN }).align_x(Center),
+                        ]
+                        .push(note.map(|n| skip(n, 15.0, skin::GOLD_TEXT).align_x(Center)))
+                        .spacing(16)
+                        .align_x(Center)
+                    )
+                    .center(Fill)
+                ),
+            ]
+            .into()
+        };
         if let Some(e) = &self.failed {
-            return text(format!("Controller support didn't start: {e}")).style(text::danger).into();
+            return notice("Controllers", format!("Controller support didn't start: {e}"), None, true);
         }
         if self.devices.is_empty() {
-            return column![
-                text("No controller connected.").size(18),
-                text("Plug one in or turn it on and it'll show up here.").style(text::secondary),
-            ]
-            .spacing(6)
-            .into();
-        }
-
-        let mut list = column![].spacing(2);
-        for d in &self.devices {
-            let style: fn(&Theme, button::Status) -> button::Style =
-                if self.selected == Some(d.id) { button::primary } else { button::text };
-            list = list.push(
-                button(text(d.name.as_str())).width(Fill).style(style).on_press(crate::Message::Controls(Msg::Select(d.id))),
+            return notice(
+                "No controller",
+                "Plug one in or turn it on and it'll show up here.".into(),
+                Some("If using a Wii Remote,\nturn on the F10 menu in Settings, then pair it in-game."),
+                false,
             );
         }
+        let msg = crate::Message::Controls;
 
-        let right: Element<'_, crate::Message> = match (self.device(), self.profile.as_ref()) {
+        let mut list = column![].spacing(6);
+        for d in &self.devices {
+            let selected = self.selected == Some(d.id);
+            list = list.push(
+                button(
+                    row![skin::tex::<crate::Message>(picture(d), 44.0, 30.0).content_fit(iced::ContentFit::Contain), pop(d.name.as_str(), 16.0, Color::WHITE)]
+                        .spacing(8)
+                        .align_y(Center),
+                )
+                .width(Fill)
+                .height(44)
+                .padding([5, 14])
+                .style(skin::list_pill(selected, false))
+                .on_press(msg(Msg::Select(d.id))),
+            );
+        }
+        let mut layers: Vec<Element<'_, crate::Message>> = vec![boxed(28.0, 236.0, 392.0, 100.0, scrollable(list))];
+        // what the selected controller is doing right now
+        let live = self.selected.and_then(|id| self.live.get(&id)).copied().unwrap_or_default();
+        if let Some(d) = self.device() {
+            layers.push(at(24.0, 346.0, skin::tex::<crate::Message>(&skin::PANEL_PAD, 400.0, 270.0)));
+            layers.push(at(24.0, 346.0, pads::view(d, &live, 400.0, 270.0)));
+        }
+
+        let (title, body): (Element<'_, crate::Message>, Element<'_, crate::Message>) = match (self.device(), self.profile.as_ref()) {
             (Some(d), Some(p)) => {
-                let mut rows = column![].spacing(4);
-                for &(label, pb) in ROWS {
+                let bound_of = |pb: u32| {
                     let native = p.native(pb);
-                    let bound = match (pb, native) {
-                        (PAD_L, NATIVE_INVALID) => "Left trigger".to_string(),
-                        (PAD_R, NATIVE_INVALID) => "Right trigger".to_string(),
+                    match (pb, native) {
+                        (PAD_L, NATIVE_INVALID) => "LT".to_string(),
+                        (PAD_R, NATIVE_INVALID) => "RT".to_string(),
                         _ => gamepad::button_name(native, &d.face),
-                    };
+                    }
+                };
+                let row_for = |label: &'static str, glyph: &'static str, pb: u32, compact: bool| -> Element<'_, crate::Message> {
                     let waiting = self.capture == Some(pb);
                     let value: Element<'_, crate::Message> = if waiting {
                         let t = now.duration_since(self.capture_at).as_secs_f32();
                         let a = 0.55 + 0.45 * (t * 4.0).sin().abs();
-                        text("Press a button").color(Color { a, ..Color::from_rgb(0.35, 0.55, 1.0) }).into()
+                        pop("Press a button…", 16.0, Color { a, ..skin::BLUE }).into()
                     } else {
-                        text(bound).into()
+                        let b = bound_of(pb);
+                        let c = chip_color(&b);
+                        skin::chip(b, c)
                     };
                     let action = if waiting {
-                        button("Cancel").style(button::secondary).on_press(crate::Message::Controls(Msg::Cancel))
+                        skin::small("Cancel", Tone::Blue, Some(msg(Msg::Cancel)))
                     } else {
-                        button("Change").style(button::secondary).on_press(crate::Message::Controls(Msg::Capture(pb)))
+                        skin::small("Change", Tone::Blue, Some(msg(Msg::Capture(pb))))
                     };
                     let glow = self
                         .flash
                         .filter(|(f, _)| *f == pb)
                         .map(|(_, at)| 1.0 - (now.duration_since(at).as_secs_f32() / FLASH.as_secs_f32()).min(1.0))
                         .unwrap_or(0.0);
-                    rows = rows.push(
-                        container(
-                            row![text(label).width(150), container(value).width(Fill), action]
-                                .spacing(12)
-                                .align_y(Center),
-                        )
-                        .padding([4, 8])
-                        .style(move |theme: &Theme| {
-                            let mut c = theme.extended_palette().primary.weak.color;
-                            c.a = glow * 0.6;
-                            container::Style::default().background(c).border(iced::border::rounded(6))
-                        }),
-                    );
+                    // stays lit while the button is held; LT and RT are triggers unless they're rebound
+                    let held = match (pb, p.native(pb)) {
+                        (PAD_L, NATIVE_INVALID) => live.trigger(0) > 0.5,
+                        (PAD_R, NATIVE_INVALID) => live.trigger(1) > 0.5,
+                        (_, native) => live.held(native),
+                    };
+                    let glow = if held { 1.0 } else { glow };
+                    let mark: Element<'_, crate::Message> = if glyph.is_empty() {
+                        space().width(26).into()
+                    } else {
+                        container(pop(glyph, 16.0, Color::WHITE)).center(26).style(|_: &Theme| {
+                            container::Style::default().background(skin::PILL).border(iced::border::rounded(13))
+                        }).into()
+                    };
+                    let name_w = if compact { 58.0 } else { 140.0 };
+                    let mut r = row![].spacing(10).align_y(Center);
+                    if !compact {
+                        r = r.push(mark);
+                    }
+                    r = r.push(pop(label, 16.0, skin::BROWN).width(name_w)).push(container(value).width(Fill)).push(action);
+                    container(r)
+                        .padding([1, 8])
+                        .style(move |_: &Theme| {
+                            let mut s = container::Style::default().border(iced::Border {
+                                color: if waiting { skin::SKY } else { Color::TRANSPARENT },
+                                width: 2.0,
+                                radius: 17.0.into(),
+                            });
+                            if waiting {
+                                s = s.background(Color::from_rgb8(0xd6, 0xf0, 0xff));
+                            } else if glow > 0.0 {
+                                s = s.background(Color::from_rgba8(0x45, 0xb8, 0xee, glow * 0.5));
+                            }
+                            s
+                        })
+                        .into()
+                };
+                let mut rows = column![].spacing(2);
+                for (i, &(label, pb)) in ROWS.iter().enumerate().take(7) {
+                    rows = rows.push(row_for(short(label), GLYPHS[i], pb, false));
                 }
-                column![
-                    text(d.name.as_str()).size(20),
-                    text(format!("{:04X}:{:04X}", d.vid, d.pid)).size(12).style(text::secondary),
-                    space().height(6),
-                    scrollable(rows).height(Fill),
-                    row![
-                        text("Changes are saved right away and apply the next time the game starts.").size(13).style(text::secondary),
-                        space::horizontal(),
-                        button("Reset to default").style(button::danger).on_press(crate::Message::Controls(Msg::Reset)),
-                    ]
-                    .spacing(8)
-                    .align_y(Center),
-                    text(self.status.as_str()).size(13).style(text::secondary),
-                ]
-                .spacing(6)
-                .into()
+                let dpad: Vec<Element<'_, crate::Message>> = ROWS.iter().skip(7).map(|&(label, pb)| row_for(label, "", pb, true)).collect();
+                let mut grid = column![container(pop("D-pad", 16.0, skin::GOLD_TEXT)).padding([2, 8])].spacing(2);
+                let mut it = dpad.into_iter();
+                while let Some(a) = it.next() {
+                    let b: Element<'_, crate::Message> = it.next().unwrap_or_else(|| space().into());
+                    grid = grid.push(row![container(a).width(Fill), container(b).width(Fill)].spacing(10));
+                }
+                (
+                    row![pop(d.name.as_str(), 24.0, skin::BAND_TEXT), skip(format!("{:04X}:{:04X}", d.vid, d.pid), 14.0, skin::BAND_TEXT)]
+                        .spacing(10)
+                        .align_y(Center)
+                        .into(),
+                    column![rows, rule::horizontal(1), grid].spacing(8).into(),
+                )
             }
-            _ => text(self.status.as_str()).style(text::secondary).into(),
+            _ => (pop("Controls", 24.0, skin::BAND_TEXT).into(), skip(self.status.as_str(), 16.0, skin::BROWN).into()),
         };
+        layers.push(skin::window(&skin::PANEL_BIND, 442.0, 148.0, 816.0, 468.0, title));
+        layers.push(skin::inside(442.0, 148.0, 816.0, 468.0, container(body).center_y(Fill)));
+        layers.push(skin::foot(
+            row![
+                skin::small("Reset to default", Tone::Red, self.device().map(|_| msg(Msg::Reset))),
+                skip(if self.status.is_empty() { "Changes apply the next time the game starts." } else { self.status.as_str() }, 15.0, skin::BROWN),
+            ]
+            .spacing(10)
+            .align_y(Center),
+        ));
+        stack(layers).into()
+    }
+}
 
-        row![container(scrollable(list)).width(240), rule::vertical(1), container(right).width(Fill).padding([0, 12])]
-            .height(Fill)
-            .into()
+// the original game's button for each action, shown as a little brown badge
+const GLYPHS: [&str; 7] = ["2", "1", "", "−", "A", "A", "+"];
+
+fn short(label: &'static str) -> &'static str {
+    label.split(" (").next().unwrap_or(label)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Family {
+    Xbox,
+    PlayStation,
+}
+
+/// which controller picture fits; anything unknown gets the Xbox one
+pub fn family(d: &Device) -> Family {
+    let n = d.name.to_ascii_lowercase();
+    if d.vid == 0x054c || n.contains("dualsense") || n.contains("dualshock") || n.contains("ps4") || n.contains("ps5") {
+        Family::PlayStation
+    } else {
+        Family::Xbox
+    }
+}
+
+fn picture(d: &Device) -> &'static std::sync::LazyLock<iced::widget::image::Handle> {
+    match family(d) {
+        Family::PlayStation => &skin::PAD_DUALSENSE,
+        Family::Xbox => &skin::PAD_XBOX,
+    }
+}
+
+fn chip_color(name: &str) -> Color {
+    match name {
+        "A" => Color::from_rgb8(0x4a, 0xa5, 0x2c),
+        "B" | "Circle" => Color::from_rgb8(0xd2, 0x3b, 0x3b),
+        "X" | "Cross" => Color::from_rgb8(0x2d, 0x7f, 0xe0),
+        "Y" => Color::from_rgb8(0xc9, 0x96, 0x08),
+        "Triangle" => Color::from_rgb8(0x2a, 0x9d, 0x7a),
+        "Square" => Color::from_rgb8(0xc8, 0x5a, 0xa8),
+        "Not set" | "Off" => Color::from_rgb8(0xa0, 0xa0, 0xa0),
+        _ => Color::from_rgb8(0x6b, 0x6b, 0x6b),
     }
 }

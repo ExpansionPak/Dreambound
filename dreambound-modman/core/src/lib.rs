@@ -156,9 +156,14 @@ fn game_dir_in(dir: &Path) -> Option<PathBuf> {
 
 // returns pid
 pub fn launch(paths: &Paths) -> Result<u32> {
+    Ok(launch_child(paths)?.id())
+}
+
+/// like `launch`, for when you want to know when the game closes
+pub fn launch_child(paths: &Paths) -> Result<std::process::Child> {
     let exe = paths.game_exe.as_ref().ok_or_else(|| anyhow!("no game, use --game-dir"))?;
     let dir = exe.parent().unwrap_or(Path::new("."));
-    Ok(std::process::Command::new(exe).current_dir(dir).spawn()?.id())
+    Ok(std::process::Command::new(exe).current_dir(dir).spawn()?)
 }
 
 fn data_dir() -> PathBuf {

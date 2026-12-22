@@ -1,7 +1,8 @@
 use crate::Message;
 use iced::animation::Easing;
-use iced::widget::{button, checkbox, column, container, progress_bar, row, rule, space, text, text_input};
-use iced::{Animation, Center, Element, Fill, Padding, Task, Theme};
+use crate::skin::{self, Frame, Tone, boxed, pop, skip};
+use iced::widget::{button, column, container, progress_bar, row, scrollable, space, stack, text_input};
+use iced::{Animation, Center, Color, Element, Fill, Padding, Task, Theme};
 use modman_core::install::{self, DiscInfo, Install, Progress, human_size};
 use modman_core::remote::{self, Remote};
 use std::path::PathBuf;
@@ -112,10 +113,6 @@ impl Wizard {
 
     pub fn take_outcome(&mut self) -> Option<Outcome> {
         self.outcome.take()
-    }
-
-    pub fn animating(&self, now: Instant) -> bool {
-        self.slide.is_animating(now) || self.job.is_some() || self.reading || (self.step == Step::Mods && self.stock.is_none())
     }
 
     fn go(&mut self, step: Step) {
@@ -317,91 +314,103 @@ impl Wizard {
 
     pub fn view(&self, now: Instant) -> Element<'_, Message> {
         let offset = self.slide.interpolate(36.0, 0.0, now);
-        let page = match self.step {
-            Step::Location => self.location_page(),
-            Step::Disc => self.disc_page(),
-            Step::Mods => self.mods_page(),
-            Step::Installing => self.installing_page(),
-            Step::Done => self.done_page(),
+        let (title, page) = match self.step {
+            Step::Location => ("Install location", self.location_page()),
+            Step::Disc => ("Disc image", self.disc_page()),
+            Step::Mods => ("Stock mods", self.mods_page()),
+            Step::Installing => (if self.existing.is_some() { "Extracting disc" } else { "Installing" }, self.installing_page()),
+            Step::Done => ("Done", self.done_page()),
         };
         let mut body = column![].spacing(10);
         if let Some(e) = &self.error {
-            body = body.push(text(e.as_str()).style(text::danger));
+            body = body.push(skip(e.as_str(), 14.0, skin::RED));
         }
-        column![
-            self.steps(),
-            rule::horizontal(1),
-            container(column![page, body].spacing(14)).padding(Padding { left: offset, ..Padding::ZERO }).height(Fill),
-            self.buttons(),
-        ]
-        .spacing(16)
-        .padding(24)
-        .into()
+        let (x, y, w, h) = (300.0, 236.0, 680.0, 372.0);
+        let content = stack![
+            boxed(320.0, 148.0, 640.0, 72.0, container(self.steps()).center_x(Fill)),
+            skin::window(&skin::PANEL_SETUP, x, y, w, h, pop(title, 24.0, skin::BAND_TEXT).into()),
+            skin::inside(
+                x,
+                y,
+                w,
+                h,
+                container(scrollable(column![body, page].spacing(if self.error.is_some() { 12 } else { 0 })))
+                    .center_y(Fill)
+                    .padding(Padding { left: 6.0 + offset, right: 6.0, ..Padding::ZERO })
+            ),
+        ];
+        skin::frame(Frame { title: "Setup", content: content.into(), right: Some(self.buttons()) })
     }
 
     fn steps(&self) -> Element<'_, Message> {
         let shown: Vec<_> = STEPS.iter().filter(|(s, _)| self.existing.is_none() || *s != Step::Location).collect();
-        let mut r = row![].spacing(10).align_y(Center);
+        // every step is the same width with its star centred in a 46px row, so the links between
+        // them line up with the stars whatever the label says
+        let mut r = row![];
         for (i, (step, name)) in shown.iter().enumerate() {
-            if i > 0 {
-                r = r.push(container(rule::horizontal(1)).width(36));
-            }
-            let mark = if *step < self.step || self.step == Step::Done { "✓".to_string() } else { (i + 1).to_string() };
             let active = *step == self.step;
             let done = *step < self.step || self.step == Step::Done;
-            let dot = container(text(mark).size(13).align_x(Center))
-                .width(24)
-                .height(24)
-                .center_x(24)
-                .center_y(24)
-                .style(move |theme: &Theme| {
-                    let p = theme.extended_palette();
-                    let (bg, fg) = if active || done {
-                        (p.primary.base.color, p.primary.base.text)
-                    } else {
-                        (p.background.weak.color, p.background.weak.text)
-                    };
-                    container::Style::default().background(bg).color(fg).border(iced::border::rounded(12))
+            if i > 0 {
+                let link = container(space()).width(38).height(5).style(move |_: &Theme| {
+                    container::Style::default()
+                        .background(if done || active { Color::from_rgb8(0xe3, 0xa5, 0x1d) } else { Color::from_rgb8(0xc9, 0xc9, 0xc9) })
+                        .border(iced::border::rounded(3))
                 });
-            let label = text(*name).style(if active { text::default } else { text::secondary });
-            r = r.push(row![dot, label].spacing(6).align_y(Center));
+                r = r.push(container(link).center_y(46));
+            }
+            let size = if active { 46.0 } else { 34.0 };
+            let color = if active || done { skin::BAND_TEXT } else { Color::from_rgb8(0x6c, 0x7a, 0x74) };
+            r = r.push(
+                column![container(skin::star::<Message>(active || done, size)).center_y(46), pop(*name, 15.0, color)]
+                    .width(74)
+                    .align_x(Center)
+                    .spacing(3),
+            );
         }
         r.into()
     }
 
     fn location_page(&self) -> Element<'_, Message> {
         let mut col = column![
-            text("Install location").size(26),
+            skip("Where should Dreambound live?", 17.0, skin::BROWN),
             row![
-                text_input("", &self.location).on_input(|s| Message::Wizard(Msg::Location(s))).on_submit(Message::Wizard(Msg::Next)),
-                button("Browse").style(button::secondary).on_press(Message::Wizard(Msg::Browse)),
+                text_input("", &self.location)
+                    .on_input(|s| Message::Wizard(Msg::Location(s)))
+                    .on_submit(Message::Wizard(Msg::Next))
+                    .padding([5, 12])
+                    .size(16)
+                    .style(skin::field),
+                skin::small("Browse", Tone::Blue, Some(Message::Wizard(Msg::Browse))),
             ]
-            .spacing(8),
+            .spacing(8)
+            .align_y(Center),
         ]
-        .spacing(12);
+        .spacing(16);
         if !cfg!(target_os = "macos") {
             let label = if cfg!(windows) { "Add to the Start menu" } else { "Add to the app menu" };
-            col = col.push(checkbox(self.shortcut).label(label).on_toggle(|b| Message::Wizard(Msg::Shortcut(b))));
+            col = col.push(
+                button(row![skin::star::<Message>(self.shortcut, 30.0), pop(label, 17.0, skin::BROWN)].spacing(8).align_y(Center))
+                    .padding(2)
+                    .style(skin::clear)
+                    .on_press(Message::Wizard(Msg::Shortcut(!self.shortcut))),
+            );
         }
         col.into()
     }
 
     fn disc_page(&self) -> Element<'_, Message> {
         let mut col = column![
-            text("Disc image").size(26),
-            text("Pick your Kirby's Return to Dream Land disc image. It has to be the US version (SUKE01).").style(text::secondary),
-            text("Supported: ISO, WBFS, RVZ, WIA, CISO, GCZ").size(13).style(text::secondary),
+            skip("Pick your Kirby's Return to Dream Land disc image. It has to be the US version (SUKE01).", 17.0, skin::BROWN),
+            skip("Supported: ISO, WBFS, RVZ, WIA, CISO, GCZ", 14.0, skin::MUTED),
             row![
-                button("Choose image").on_press_maybe((!self.reading).then_some(Message::Wizard(Msg::PickImage))),
-                button("Use an extracted folder")
-                    .style(button::secondary)
-                    .on_press_maybe((!self.reading).then_some(Message::Wizard(Msg::PickFolder))),
+                skin::small("Choose image", Tone::Gold, (!self.reading).then_some(Message::Wizard(Msg::PickImage))),
+                skin::small("Use an extracted folder", Tone::Blue, (!self.reading).then_some(Message::Wizard(Msg::PickFolder))),
             ]
             .spacing(8),
         ]
-        .spacing(12);
+        .spacing(10);
         if self.reading {
-            col = col.push(text("Reading the disc...").style(text::secondary));
+            col = col.push(skip("Reading the disc...", 16.0, skin::MUTED));
         }
         if let Some(d) = &self.disc {
             let detail = if d.extracted {
@@ -411,23 +420,34 @@ impl Wizard {
             };
             col = col.push(
                 container(
-                    column![
-                        text("Kirby's Return to Dream Land").size(18),
-                        text(detail).size(13).style(text::secondary),
-                        text(d.path.display().to_string()).size(12).style(text::secondary),
+                    row![
+                        skin::tex::<Message>(&skin::ICON_PLAY, 52.0, 52.0),
+                        column![
+                            pop("Kirby's Return to Dream Land", 18.0, Color::WHITE),
+                            skip(detail, 13.0, Color::WHITE),
+                            skip(d.path.display().to_string(), 12.0, Color::from_rgba8(0xff, 0xff, 0xff, 0.85)),
+                        ]
+                        .spacing(2)
+                        .width(Fill),
+                        skin::star::<Message>(true, 36.0),
                     ]
-                    .spacing(4),
+                    .spacing(12)
+                    .align_y(Center),
                 )
-                .padding(12)
+                .padding([8, 12])
                 .width(Fill)
-                .style(container::rounded_box),
+                .style(|_: &Theme| {
+                    container::Style::default()
+                        .background(skin::BLUE)
+                        .border(iced::Border { color: Color::WHITE, width: 3.0, radius: 18.0.into() })
+                }),
             );
         }
         col.into()
     }
 
     fn installing_page(&self) -> Element<'_, Message> {
-        let mut col = column![text(if self.existing.is_some() { "Extracting disc" } else { "Installing" }).size(26)].spacing(14);
+        let mut col = column![].spacing(12);
         let Some(job) = &self.job else { return col.into() };
         let stage = job.stage.load(Ordering::Relaxed);
         let bar = |label: &'static str, shown: f32, p: &Progress, active: bool, finished: bool| {
@@ -444,11 +464,11 @@ impl Wizard {
             };
             let current = if active && !finished { p.current.lock().map(|c| c.clone()).unwrap_or_default() } else { String::new() };
             column![
-                row![text(label), space::horizontal(), text(detail).size(13).style(text::secondary)],
-                progress_bar(0.0..=1.0, if finished { 1.0 } else { shown }).girth(10),
-                text(current).size(12).style(text::secondary),
+                row![pop(label, 17.0, skin::BROWN), space::horizontal(), skip(detail, 15.0, skin::MUTED)],
+                progress_bar(0.0..=1.0, if finished { 1.0 } else { shown }).girth(12).style(skin::progress),
+                skip(current, 14.0, skin::MUTED),
             ]
-            .spacing(6)
+            .spacing(5)
         };
         if job.copies {
             col = col.push(bar("Copying game files", self.shown[0], &job.copy, stage == 0, stage > 0));
@@ -456,37 +476,46 @@ impl Wizard {
         if job.extracts {
             col = col.push(bar("Extracting disc", self.shown[1], &job.extract, stage == 1, stage > 1));
         } else {
-            col = col.push(text("Using the extracted folder you picked.").style(text::secondary));
+            col = col.push(skip("Using the extracted folder you picked.", 16.0, skin::MUTED));
         }
         if job.mods {
             let detail = if stage > 1 { "Downloading" } else { "Waiting" };
-            col = col.push(row![text("Installing stock mods"), space::horizontal(), text(detail).size(13).style(text::secondary)]);
+            col = col.push(row![pop("Installing stock mods", 17.0, skin::BROWN), space::horizontal(), skip(detail, 15.0, skin::MUTED)]);
         }
         col.into()
     }
 
     fn mods_page(&self) -> Element<'_, Message> {
-        let mut col = column![text("Mods").size(26), text("Do you want to install the Dreambound stock mods?")].spacing(12);
+        let mut col = column![skip("Do you want to install the Dreambound stock mods?", 17.0, skin::BROWN)].spacing(10);
         match &self.stock {
-            None => col = col.push(text("Checking the mod repo...").style(text::secondary)),
+            None => col = col.push(skip("Checking the mod repo...", 16.0, skin::MUTED)),
             Some(Err(_)) => {
-                col = col.push(
-                    text("Couldn't reach the mod repo. You can get the mods later from Mods > Get mods.").style(text::warning),
-                )
+                col = col.push(skip(
+                    "Couldn't reach the mod repo. You can get the mods later from Mods > Get mods.",
+                    16.0,
+                    Color::from_rgb8(0xa0, 0x6a, 0x00),
+                ))
             }
             Some(Ok(list)) => {
                 col = col.push(
-                    checkbox(self.stock_install).label("Install the stock mods").on_toggle(|b| Message::Wizard(Msg::StockToggle(b))),
+                    button(
+                        row![skin::star::<Message>(self.stock_install, 30.0), pop("Install the stock mods", 17.0, skin::BROWN)]
+                            .spacing(8)
+                            .align_y(Center),
+                    )
+                    .padding(2)
+                    .style(skin::clear)
+                    .on_press(Message::Wizard(Msg::StockToggle(!self.stock_install))),
                 );
-                let mut mods = column![].spacing(8);
+                let mut mods = column![].spacing(6);
                 for r in list {
-                    let mut info = column![text(format!("{} {}", r.name, r.version))].spacing(2);
+                    let mut info = column![pop(format!("{} {}", r.name, r.version), 16.0, skin::BROWN)].spacing(1);
                     if !r.description.is_empty() {
-                        info = info.push(text(r.description.as_str()).size(13).style(text::secondary));
+                        info = info.push(skip(r.description.as_str(), 14.0, skin::MUTED));
                     }
                     mods = mods.push(info);
                 }
-                col = col.push(container(mods).padding(12).width(Fill).style(container::rounded_box));
+                col = col.push(container(mods).padding([8, 12]).width(Fill).style(skin::note));
             }
         }
         col.into()
@@ -497,20 +526,20 @@ impl Wizard {
             Some(_) => "The disc is set up.".to_string(),
             None => format!("Dreambound is installed in {}.", self.location.trim()),
         };
-        let mut col = column![text("Done").size(26), text(line)].spacing(12);
+        let mut col = column![row![skin::star::<Message>(true, 40.0), skip(line, 17.0, skin::BROWN)].spacing(12).align_y(Center)].spacing(12).width(Fill).align_x(Center);
         if let Some(w) = &self.warning {
-            col = col.push(text(w.as_str()).style(text::warning));
+            col = col.push(skip(w.as_str(), 14.0, Color::from_rgb8(0xa0, 0x6a, 0x00)));
         }
         col.into()
     }
 
     fn buttons(&self) -> Element<'_, Message> {
-        let w = |m| Message::Wizard(m);
-        let mut r = row![].spacing(8).align_y(Center);
-        let back = |enabled: bool| button("Back").style(button::secondary).on_press_maybe(enabled.then_some(w(Msg::Back)));
+        let w = |m| Some(Message::Wizard(m));
+        let mut r = row![].spacing(10).align_y(Center);
+        let back = |enabled: bool| skin::pill("1", "Back", if enabled { w(Msg::Back) } else { None });
         match self.step {
             Step::Location => {
-                r = r.push(space::horizontal()).push(button("Next").on_press(w(Msg::Next)));
+                r = r.push(skin::pill("2", "Next", w(Msg::Next)));
             }
             Step::Disc => {
                 let can_back = self.existing.is_none() || self.can_abort;
@@ -525,23 +554,17 @@ impl Wizard {
                 } else {
                     "Install"
                 };
-                r = r.push(space::horizontal()).push(button(label).on_press_maybe(ready.then_some(w(Msg::Install))));
+                r = r.push(skin::pill("2", label, if ready { w(Msg::Install) } else { None }));
             }
             Step::Mods => {
                 let label = if self.existing.is_some() { "Set up disc" } else { "Install" };
-                r = r
-                    .push(back(true))
-                    .push(space::horizontal())
-                    .push(button(label).on_press_maybe(self.stock.is_some().then_some(w(Msg::Install))));
+                r = r.push(back(true)).push(skin::pill("2", label, if self.stock.is_some() { w(Msg::Install) } else { None }));
             }
             Step::Installing => {
-                r = r.push(space::horizontal()).push(button("Cancel").style(button::secondary).on_press(w(Msg::Cancel)));
+                r = r.push(skin::pill("1", "Cancel", w(Msg::Cancel)));
             }
             Step::Done => {
-                r = r
-                    .push(space::horizontal())
-                    .push(button("Continue").style(button::secondary).on_press(w(Msg::Finish)))
-                    .push(button("Play").on_press(w(Msg::Play)));
+                r = r.push(skin::pill("1", "Continue", w(Msg::Finish))).push(skin::pill("2", "Play", w(Msg::Play)));
             }
         }
         r.into()
