@@ -63,6 +63,10 @@ pkg=$(grep -m1 '^name' dreambound-modman/gui/Cargo.toml | cut -d'"' -f2)
 step linux launcher
 (cd dreambound-modman && LZMA_API_STATIC=1 LIBZ_SYS_STATIC=1 \
     "$cargo" build --release -p "$pkg" --features static-sdl --target-dir "$root/build-launcher-linux")
+# sdl skips sound drivers it has no headers for
+for lib in libpulse.so.0 libpipewire-0.3.so.0 libasound.so.2; do
+    grep -qaF "$lib" build-launcher-linux/release/Dreambound || { echo "::error::launcher can't use $lib, no sound"; exit 1; }
+done
 done_
 
 step windows launcher
