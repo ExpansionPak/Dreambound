@@ -132,6 +132,56 @@ impl Paths {
     }
 }
 
+pub const NAME_MAX: usize = 20;
+
+fn is_name_line(line: &str) -> bool {
+    line.split_once('=').is_some_and(|(k, _)| k.trim() == "name")
+}
+
+// same rules as the mod's CleanName
+pub fn clean_online_name(name: &str) -> String {
+    name.chars().filter(|c| (' '..='~').contains(c) && *c != '"').take(NAME_MAX).collect()
+}
+
+// None: netplay isn't installed
+pub fn online_name(mods_dir: &Path) -> Option<String> {
+    let dir = mods_dir.join("netplay");
+    if !dir.is_dir() {
+        return None;
+    }
+    let text = fs::read_to_string(dir.join("netplay.txt")).unwrap_or_default();
+    let name = text.lines().rfind(|l| is_name_line(l)).and_then(|l| l.split_once('='));
+    Some(name.map(|(_, v)| clean_online_name(v.trim().trim_matches('"').trim())).unwrap_or_default())
+}
+
+// other lines stay as they are
+pub fn set_online_name(mods_dir: &Path, name: &str) -> Result<()> {
+    let path = mods_dir.join("netplay").join("netplay.txt");
+    let text = match fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.into()),
+    };
+    let line = format!("name = {}", clean_online_name(name).trim());
+    let mut out = Vec::new();
+    let mut placed = false;
+    for l in text.lines() {
+        if !is_name_line(l) {
+            out.push(l.to_string());
+        } else if !placed {
+            out.push(line.clone());
+            placed = true;
+        }
+    }
+    if !placed {
+        out.push(line);
+    }
+    let tmp = path.with_extension("txt.new");
+    fs::write(&tmp, out.join("\n") + "\n")?;
+    fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
 pub fn find_paths(mods_dir: Option<PathBuf>, game_dir: Option<PathBuf>) -> Paths {
     let exe_dir = install::exe_dir();
     let game_dir = game_dir
@@ -542,4 +592,28 @@ WC_MOD_EXPORT int wc_mod_init(const WcModApi* a, const WcModInfo* info) {{
 }}
 "#
     )
+}
+
+#[cfg(test)]
+mod online_name_tests {
+    use super::*;
+
+    #[test]
+    fn keeps_the_rest_of_the_file() {
+        let dir = std::env::temp_dir().join(format!("dreambound-name-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(online_name(&dir), None);
+        fs::create_dir_all(dir.join("netplay")).unwrap();
+        assert_eq!(online_name(&dir).as_deref(), Some(""));
+        let file = dir.join("netplay/netplay.txt");
+        fs::write(&file, "# name = old\nmatchmaker = a:1\nname = \"Bob\"\ndelay = 3\n").unwrap();
+        assert_eq!(online_name(&dir).as_deref(), Some("Bob"));
+        set_online_name(&dir, " K\u{e9}irby = 1 ").unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "# name = old\nmatchmaker = a:1\nname = Kirby = 1\ndelay = 3\n");
+        assert_eq!(online_name(&dir).as_deref(), Some("Kirby = 1"));
+        fs::remove_file(&file).unwrap();
+        set_online_name(&dir, &"x".repeat(40)).unwrap();
+        assert_eq!(online_name(&dir).unwrap().len(), NAME_MAX);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

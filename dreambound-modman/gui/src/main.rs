@@ -9,7 +9,7 @@ mod skin;
 mod updates;
 mod wizard;
 
-use iced::widget::{button, column, container, mouse_area, row, scrollable, space, stack};
+use iced::widget::{button, column, container, mouse_area, row, scrollable, space, stack, text_input};
 use modman_core::update::Channel;
 use iced::{Center, Color, Element, Fill, Subscription, Task, Theme, window};
 use skin::{Frame, Tone, at, boxed, pop, skip};
@@ -80,6 +80,7 @@ pub enum Message {
     SetRecordInputs(bool),
     SetDebugOptions(bool),
     SetMusic(bool),
+    SetOnlineName(String),
 }
 
 struct App {
@@ -94,6 +95,8 @@ struct App {
     status: String,
     settings_error: String,
     music: bool,
+    // None: no netplay mod
+    online_name: Option<String>,
     game: Option<Child>,
     game_checked: Instant,
 }
@@ -123,6 +126,7 @@ impl App {
             status: String::new(),
             settings_error: String::new(),
             music: true,
+            online_name: None,
             game: None,
             game_checked: Instant::now(),
         };
@@ -220,6 +224,9 @@ impl App {
             Message::Controls(msg) => self.controls.update(msg, Instant::now()),
             Message::Tab(tab) => {
                 self.tab = tab;
+                if tab == Tab::Settings {
+                    self.online_name = self.install.as_ref().and_then(|i| modman_core::online_name(&i.mods_dir()));
+                }
                 if tab == Tab::Mods
                     && let Some(m) = &mut self.mods
                 {
@@ -302,6 +309,16 @@ impl App {
                         Err(e) => format!("Couldn't save: {e:#}"),
                     };
                 }
+            }
+            Message::SetOnlineName(name) => {
+                let name = modman_core::clean_online_name(&name);
+                if let Some(i) = &self.install {
+                    self.settings_error = match modman_core::set_online_name(&i.mods_dir(), &name) {
+                        Ok(()) => String::new(),
+                        Err(e) => format!("Couldn't save: {e:#}"),
+                    };
+                }
+                self.online_name = Some(name);
             }
             Message::ChangeDisc => {
                 if let Some(i) = &self.install {
@@ -529,6 +546,22 @@ impl App {
         if !self.settings_error.is_empty() {
             foot = foot.push(skip(self.settings_error.as_str(), 13.0, skin::RED));
         }
+        let online: Element<'_, Message> = match &self.online_name {
+            Some(name) => row![
+                pop("Online name", 17.0, skin::BAND_TEXT),
+                text_input("Dreambound Player", name)
+                    .on_input(Message::SetOnlineName)
+                    .width(Fill)
+                    .padding([5, 12])
+                    .size(15)
+                    .style(skin::field),
+            ]
+            .spacing(8)
+            .align_y(Center)
+            .width(Fill)
+            .into(),
+            None => space::horizontal().into(),
+        };
         stack![
             skin::strip(
                 328.0,
@@ -539,7 +572,8 @@ impl App {
                     container(channels).padding(4).style(|_: &Theme| container::Style::default()
                         .background(Color::from_rgba8(0xff, 0xff, 0xff, 0.75))
                         .border(iced::Border { color: Color::from_rgb8(0xf2, 0xc9, 0x4c), width: 2.0, radius: 19.0.into() })),
-                    space::horizontal(),
+                    // takes what is left, the button keeps its size
+                    online,
                     // controls moved off Home in DX's layout, so they're reached from here
                     skin::small("Controls", skin::Tone::Gold, Some(Message::Tab(Tab::Controls))),
                 ]
