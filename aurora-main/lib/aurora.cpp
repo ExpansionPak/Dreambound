@@ -819,6 +819,23 @@ AuroraInfo aurora_initialize(int argc, char* argv[], const AuroraConfig* config)
 }
 
 void aurora_shutdown() { aurora::shutdown(); }
+void aurora_release_shader_cache() {
+#ifdef AURORA_ENABLE_GX
+  aurora::webgpu::cache_release();
+#endif
+}
+bool aurora_boot_shaders_known() {
+#ifdef AURORA_ENABLE_GX
+  return aurora::webgpu::boot_shaders_known();
+#else
+  return true;
+#endif
+}
+void aurora_remember_boot_shaders() {
+#ifdef AURORA_ENABLE_GX
+  aurora::webgpu::remember_boot_shaders();
+#endif
+}
 
 const AuroraEvent* aurora_update() { return aurora::update(); }
 

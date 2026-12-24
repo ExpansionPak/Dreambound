@@ -205,10 +205,12 @@ wgpu::TextureFormat best_surface_format() {
   if (g_surfaceCapabilities.formatCount == 0) {
     return wgpu::TextureFormat::Undefined;
   }
-  for (size_t i = 0; i < g_surfaceCapabilities.formatCount; ++i) {
-    const auto format = to_linear(g_surfaceCapabilities.formats[i]);
-    if (format == wgpu::TextureFormat::RGBA8Unorm || format == wgpu::TextureFormat::BGRA8Unorm) {
-      return format;
+  // drivers list these in any order, a different pick recompiles every shader
+  for (const auto wanted : {wgpu::TextureFormat::BGRA8Unorm, wgpu::TextureFormat::RGBA8Unorm}) {
+    for (size_t i = 0; i < g_surfaceCapabilities.formatCount; ++i) {
+      if (to_linear(g_surfaceCapabilities.formats[i]) == wanted) {
+        return wanted;
+      }
     }
   }
   return g_surfaceCapabilities.formats[0];

@@ -68,6 +68,7 @@ inline void Flush(bool force = false) {
     SteamInputLayout::Release();
     WindowPlacementPersistence::Flush(true);
     PerfStats::FlushTrace();
+    aurora_release_shader_cache();
 #if defined(_WIN32)
     ::ExitProcess(0);
 #else

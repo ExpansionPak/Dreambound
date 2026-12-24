@@ -1,22 +1,41 @@
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <cstdint>
+#include <fstream>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <filesystem>
+#include <thread>
 #include <vector>
+
 
 #include "../internal.hpp"
 #include "../io.hpp"
 #include "../sqlite_utils.hpp"
+#include "../gfx/clear.hpp"
+#include "../gx/pipeline.hpp"
+#include "gpu.hpp"
 
 #include <sqlite3.h>
 #include <fmt/format.h>
+#include <magic_enum.hpp>
 #if defined(AURORA_CACHE_USE_ZSTD)
 #include <zstd.h>
 #endif
 #define XXH_STATIC_LINKING_ONLY
 #include <xxhash.h>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace aurora::webgpu {
 static Module Log("aurora::gpu::cache");
@@ -24,7 +43,8 @@ static Module Log("aurora::gpu::cache");
 static sqlite3* db;
 static sqlite3_stmt* load_stmt;
 static sqlite3_stmt* store_stmt;
-static bool cache_broken;
+static std::atomic<bool> cache_broken;
+static bool cache_damaged;
 static std::mutex cache_mutex;
 static std::vector<XXH128_hash_t> cache_keys_used;
 #if defined(AURORA_CACHE_USE_ZSTD)
@@ -32,10 +52,64 @@ static std::vector<uint8_t> compress_buffer;
 #endif
 
 constexpr int CACHE_SCHEMA = 2;
-// % of rows pruned to trigger a full VACUUM
-constexpr uint64_t VacuumPrunePercentThreshold = 25;
+// empty share of the file that gets it compacted
+constexpr uint64_t CompactFreePercent = 25;
+constexpr uint64_t CompactMinFreeBytes = 64ull * 1024 * 1024;
+static std::atomic<bool> compacting;
+static std::atomic<bool> compact_stop;
+static struct CompactThread {
+  std::thread thread;
+
+  void stop() {
+    if (thread.joinable()) {
+      compact_stop = true;
+      thread.join();
+    }
+  }
+  // exits that skip cache_shutdown
+  ~CompactThread() { stop(); }
+} compactor;
 
 static std::filesystem::path cache_path() { return io::fs_path_from_string(g_config.cachePath) / "dawn_cache.db"; }
+// there while the cache is open, holds the boot it was opened in
+static std::filesystem::path marker_path() { return io::fs_path_from_string(g_config.cachePath) / "dawn_cache.open"; }
+
+static std::filesystem::path known_path() { return io::fs_path_from_string(g_config.cachePath) / "boot_shaders.txt"; }
+
+static std::string boot_id() {
+  std::string id;
+#if defined(_WIN32)
+  const auto now = std::chrono::system_clock::now().time_since_epoch();
+  const auto up = std::chrono::milliseconds(GetTickCount64());
+  id = std::to_string(std::chrono::duration_cast<std::chrono::seconds>(now - up).count());
+#else
+  std::ifstream("/proc/sys/kernel/random/boot_id") >> id;
+#endif
+  return id;
+}
+
+static bool same_boot(const std::string& a, const std::string& b) {
+#if defined(_WIN32)
+  // start time in seconds, moves a little with clock syncs
+  const auto diff = std::strtoll(a.c_str(), nullptr, 10) - std::strtoll(b.c_str(), nullptr, 10);
+  return diff > -120 && diff < 120;
+#else
+  return !a.empty() && a == b;
+#endif
+}
+
+// a killed game leaves sqlite intact, a pc that went down might not
+static bool needs_full_check() {
+  std::ifstream file(marker_path());
+  if (!file) {
+    return false;
+  }
+  std::string opened;
+  file >> opened;
+  return !same_boot(opened, boot_id());
+}
+
+static void write_marker(const std::string& text) { std::ofstream(marker_path(), std::ios::trunc) << text << '\n'; }
 
 static void init_abort() {
   cache_broken = true;
@@ -114,21 +188,27 @@ static bool cache_init_core() {
   }
 
   // Do not pass sizes or shader blobs from a damaged database to Dawn.
-  sqlite3_stmt* integrity = nullptr;
-  bool healthy = sqlite3_prepare_v2(db, "PRAGMA quick_check", -1, &integrity, nullptr) == SQLITE_OK;
+  // reads the whole file, gigabytes on some drivers
+  if (needs_full_check()) {
+    Log.info("Shader cache was open when the system went down, checking it");
+    sqlite3_stmt* integrity = nullptr;
+    bool healthy = sqlite3_prepare_v2(db, "PRAGMA quick_check", -1, &integrity, nullptr) == SQLITE_OK;
 
-  if (healthy) {
-    healthy = sqlite3_step(integrity) == SQLITE_ROW;
-    const auto* message = healthy ? sqlite3_column_text(integrity, 0) : nullptr;
-    healthy = message && std::strcmp(reinterpret_cast<const char*>(message), "ok") == 0;
+    if (healthy) {
+      healthy = sqlite3_step(integrity) == SQLITE_ROW;
+      const auto* message = healthy ? sqlite3_column_text(integrity, 0) : nullptr;
+      healthy = message && std::strcmp(reinterpret_cast<const char*>(message), "ok") == 0;
+    }
+
+    sqlite3_finalize(integrity);
+
+    if (!healthy) {
+      cache_damaged = true;
+      Log.warn("Shader cache is damaged, starting a new one next time");
+      return false;
+    }
   }
-
-  sqlite3_finalize(integrity);
-
-  if (!healthy) {
-    Log.warn("Ignoring damaged shader cache; shaders will be compiled normally");
-    return false;
-  }
+  write_marker(boot_id());
 
   // WAL mode + NORMAL = no need for disk syncs, consistent but not durable is fine.
   ret = sqlite::exec(db, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;");
@@ -241,6 +321,16 @@ static bool cache_init() {
   if (!cache_init_core()) {
     Log.error("SQLite DB init failed");
     init_abort();
+    if (cache_damaged) {
+      std::error_code ec;
+      for (const char* end : {"", "-wal", "-shm"}) {
+        auto path = cache_path();
+        path += end;
+        std::filesystem::remove(path, ec);
+      }
+      std::filesystem::remove(known_path(), ec);
+      std::filesystem::remove(marker_path(), ec);
+    }
     return false;
   }
 
@@ -336,6 +426,7 @@ size_t load_from_cache(void const* key, size_t keySize, void* value, size_t valu
     Log.error("Looking up cache key failed: {}", sqlite3_errmsg(db));
     sqlite3_reset(load_stmt);
     cache_broken = true;
+    write_marker("damaged");
     return 0;
   }
 
@@ -352,6 +443,11 @@ void store_to_cache(void const* key, size_t keySize, void const* value, size_t v
   std::lock_guard lock(cache_mutex);
 
   if (!cache_init()) {
+    return;
+  }
+
+  // file is locked for writing, stored again next time it's needed
+  if (compacting) {
     return;
   }
 
@@ -414,6 +510,38 @@ void store_to_cache(void const* key, size_t keySize, void const* value, size_t v
   cache_keys_used.push_back(keyHash);
 }
 
+// own connection and thread, reads go on meanwhile
+static void compact_if_sparse() {
+  const auto pages = select_uint64("PRAGMA page_count");
+  const auto free = select_uint64("PRAGMA freelist_count");
+  const auto pageSize = select_uint64("PRAGMA page_size");
+
+  if (!pages || !free || !pageSize || compactor.thread.joinable() || *free * *pageSize < CompactMinFreeBytes ||
+      *free * 100 < *pages * CompactFreePercent) {
+    return;
+  }
+
+  compacting = true;
+  compactor.thread = std::thread([freeMb = *free * *pageSize >> 20] {
+    sqlite3* own = nullptr;
+    int ret = sqlite3_open(io::fs_path_to_string(cache_path()).c_str(), &own);
+    if (ret == SQLITE_OK) {
+      Log.info("Compacting the shader cache, {} MB of it is empty", freeMb);
+      sqlite3_busy_timeout(own, 2000);
+      sqlite3_progress_handler(own, 1000, [](void*) { return compact_stop ? 1 : 0; }, nullptr);
+      ret = sqlite::exec(own, "PRAGMA synchronous=NORMAL; VACUUM;");
+    }
+    if (ret == SQLITE_OK) {
+      sqlite::exec(own, "PRAGMA wal_checkpoint(TRUNCATE);");
+      Log.info("Shader cache compacted");
+    } else if (!compact_stop) {
+      Log.warn("Failed to compact the shader cache: {}", sqlite3_errmsg(own));
+    }
+    sqlite3_close(own);
+    compacting = false;
+  });
+}
+
 void cache_prune() {
   std::lock_guard lock(cache_mutex);
 
@@ -426,7 +554,6 @@ void cache_prune() {
     return;
   }
 
-  uint64_t totalRows = 0;
   sqlite3_int64 deletedRows = 0;
   {
     sqlite::Transaction tx(db, Log, true);
@@ -439,14 +566,6 @@ void cache_prune() {
     if (!fill_used_key_table(cache_keys_used)) {
       return;
     }
-
-    const auto totalRowsResult = select_uint64("SELECT COUNT(*) FROM cache");
-
-    if (!totalRowsResult) {
-      return;
-    }
-
-    totalRows = *totalRowsResult;
 
     const auto ret = sqlite::exec(db,
                                   "DELETE FROM cache "
@@ -466,25 +585,57 @@ void cache_prune() {
 
   if (deletedRows == 0) {
     Log.debug("Dawn cache prune completed; no stale entries found");
-    return;
-  }
+  } else {
+    Log.info("Pruned {} stale Dawn cache entries", deletedRows);
 
-  Log.info("Pruned {} stale Dawn cache entries", deletedRows);
-
-  // VACUUM if we removed at least 25% of the rows
-  if (totalRows != 0 && static_cast<uint64_t>(deletedRows) * 100ull >= totalRows * VacuumPrunePercentThreshold) {
-    if (const auto ret = sqlite::exec(db, "VACUUM;"); ret != SQLITE_OK) {
-      Log.warn("Failed to vacuum dawn cache after pruning: {}", sqlite3_errmsg(db));
-      return;
+    if (const auto ret = sqlite::exec(db, "PRAGMA wal_checkpoint(TRUNCATE);"); ret != SQLITE_OK) {
+      Log.warn("Failed to checkpoint dawn cache WAL: {}", sqlite3_errmsg(db));
     }
   }
 
-  if (const auto ret = sqlite::exec(db, "PRAGMA wal_checkpoint(TRUNCATE);"); ret != SQLITE_OK) {
-    Log.warn("Failed to checkpoint dawn cache WAL: {}", sqlite3_errmsg(db));
+  compact_if_sparse();
+}
+
+static std::string shader_identity() {
+  return fmt::format("{:x}:{:x} {} | {} gx{} clear{}", g_adapterInfo.vendorID, g_adapterInfo.deviceID,
+                     std::string_view{g_adapterInfo.description},
+                     magic_enum::enum_name(g_graphicsConfig.surfaceConfiguration.format), gx::GXPipelineConfigVersion,
+                     gfx::clear::ClearPipelineConfigVersion);
+}
+
+bool boot_shaders_known() {
+  std::error_code ec;
+  if (cache_broken || !std::filesystem::exists(cache_path(), ec)) {
+    return false;
+  }
+  std::ifstream file(known_path());
+  std::string line;
+  return std::getline(file, line) && line == shader_identity();
+}
+
+void remember_boot_shaders() {
+  if (!cache_broken) {
+    std::ofstream(known_path(), std::ios::trunc) << shader_identity() << '\n';
+  }
+}
+
+// sqlite survives the exit itself, only the marker has to go
+void cache_release() noexcept {
+  compact_stop = true;
+  std::unique_lock lock(cache_mutex, std::try_to_lock);
+  // never hang the exit on a busy cache
+  for (int i = 0; i < 100 && !lock; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    lock.try_lock();
+  }
+  if (lock && db != nullptr && !cache_broken) {
+    std::error_code ec;
+    std::filesystem::remove(marker_path(), ec);
   }
 }
 
 void cache_shutdown() {
+  compactor.stop();
 #if defined(AURORA_CACHE_USE_ZSTD)
   compress_buffer.clear();
 #endif
@@ -501,8 +652,12 @@ void cache_shutdown() {
   }
 
   if (db != nullptr) {
-    check(sqlite3_close(db));
+    const bool closed = check(sqlite3_close(db)) == SQLITE_OK;
     db = nullptr;
+    if (closed && !cache_broken) {
+      std::error_code ec;
+      std::filesystem::remove(marker_path(), ec);
+    }
   }
 }
 

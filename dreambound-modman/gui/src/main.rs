@@ -525,7 +525,7 @@ impl App {
         };
         let options = column![
             toggle("Launcher music", "Changes right away", self.music, Message::SetMusic),
-            toggle("Compile shaders first", "Before the game starts", install.video_bool("precompile_shaders").unwrap_or(false), Message::SetPrecompile),
+            toggle("Compile shaders first", "Only the first time", install.video_bool("precompile_shaders").unwrap_or(false), Message::SetPrecompile),
             toggle("Background input", "Controllers work in the background", install.input_bool("background_input").unwrap_or(false), Message::SetBackgroundInput),
             toggle("Discord status", "Show what you're playing", install.config_bool("discord", "enabled").unwrap_or(true), Message::SetDiscord),
             toggle("Record inputs", "So crashes can be replayed", install.config_bool("debug", "record_inputs").unwrap_or(true), Message::SetRecordInputs),

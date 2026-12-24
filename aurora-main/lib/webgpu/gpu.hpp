@@ -87,5 +87,8 @@ size_t load_from_cache(void const* key, size_t keySize, void* value, size_t valu
 void store_to_cache(void const* key, size_t keySize, void const* value, size_t valueSize, void* userdata);
 void cache_prune();
 void cache_shutdown();
+void cache_release() noexcept;
+bool boot_shaders_known();
+void remember_boot_shaders();
 
 } // namespace aurora::webgpu

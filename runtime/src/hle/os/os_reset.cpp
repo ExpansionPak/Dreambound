@@ -5,6 +5,7 @@
 #include "ppc_runtime.h"
 #include "runtime_log.h"
 #include "system_bridge.h"
+#include <aurora/aurora.h>
 
 #include <cstdlib>
 #include <cstdio>
@@ -65,6 +66,7 @@ extern "C" uint32_t OSResetSystem()
     GxWorker::Stop();
     AxDspHle::ShutdownMixWorker();
     Memory::Reset();
+    aurora_release_shader_cache();
     SetRuntimeExitCode(0);
     std::exit(EXIT_SUCCESS);
     return 0; // unreachable, but keeps the signature consistent with callers

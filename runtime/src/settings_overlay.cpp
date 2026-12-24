@@ -1824,6 +1824,11 @@ void DrawStartupScreen() {
     ImGui::PopStyleColor();
 }
 
+bool BootShadersKnown() {
+    static const bool known = aurora_boot_shaders_known();
+    return known;
+}
+
 void UpdateBootShaderState() {
     if (g_bootShadersReady.load(std::memory_order_relaxed)) {
         return;
@@ -1838,6 +1843,7 @@ void UpdateBootShaderState() {
     g_bootShaderNotice |= queued > kBootShaderNoticeThreshold;
     if (queued == 0 || now - g_bootShaderWaitStart > kBootShaderWaitLimit) {
         g_bootShadersReady.store(true, std::memory_order_release);
+        if (queued == 0) aurora_remember_boot_shaders();
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - g_bootShaderWaitStart).count();
         RT_LOG(RT_TAG_RUNTIME) << "boot shaders: " << peak << " queued at most, ready after " << ms << " ms" << std::endl;
     }
@@ -2148,7 +2154,8 @@ void Draw() noexcept {
     PersistDisplayModeIfChanged();
     UpdateCursorAutoHide();
     UpdateBootShaderState();
-    if (!StartupScreenVisible()) {
+    // saved ones load quietly
+    if (!StartupScreenVisible() && (g_bootShadersReady.load(std::memory_order_relaxed) || !BootShadersKnown())) {
         DrawShaderCompilationStatus();
     }
     DrawFpsOverlay();
@@ -2162,7 +2169,7 @@ void Draw() noexcept {
 
 bool StartupScreenVisible() noexcept {
     static const bool precompile = RuntimeConfigFile::PrecompileShaders(false);
-    return precompile && !g_bootShadersReady.load(std::memory_order_acquire);
+    return precompile && !g_bootShadersReady.load(std::memory_order_acquire) && !BootShadersKnown();
 }
 
 void NotifyStrapInputAccepted() noexcept {

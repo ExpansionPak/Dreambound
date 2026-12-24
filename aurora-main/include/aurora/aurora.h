@@ -151,6 +151,11 @@ typedef struct {
 
 AuroraInfo aurora_initialize(int argc, char* argv[], const AuroraConfig* config);
 void aurora_shutdown();
+// for exits that skip aurora_shutdown, safe from any thread
+void aurora_release_shader_cache();
+// every boot shader was saved before, on this gpu and driver
+bool aurora_boot_shaders_known();
+void aurora_remember_boot_shaders();
 const AuroraEvent* aurora_update();
 bool aurora_begin_frame();
 void aurora_end_frame();
