@@ -5,11 +5,15 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cctype>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -93,11 +97,6 @@ public:
         ReconnectAndSendLocked();
     }
 
-    bool Enabled() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return enabled_;
-    }
-
     void SetClient(const std::string& clientId) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!IsClientId(clientId)) {
@@ -176,7 +175,13 @@ public:
     }
 
     std::string TakeJoinSecret(uint32_t waitMilliseconds) {
-        std::unique_lock<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_, std::defer_lock);
+        if (waitMilliseconds != 0) {
+            lock.lock();
+        } else if (!lock.try_lock()) {
+            // worker mid-handshake, next poll gets it
+            return {};
+        }
         const bool wait = waitMilliseconds != 0 && launchedForJoin_;
         // Only the first query after a Discord launch may wait; later polls never stall the game.
         if (waitMilliseconds != 0) {
@@ -616,50 +621,127 @@ private:
 };
 
 Client g_client;
+std::atomic<bool> g_enabled{true};
+
+// discord can take a second to answer, the game thread only queues
+class Worker {
+public:
+    ~Worker() { Stop(); }
+
+    void Post(std::function<void()> job) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopping_) {
+            return;
+        }
+        jobs_.push_back(std::move(job));
+        if (!thread_.joinable()) {
+            thread_ = std::thread([this] { Run(); });
+        }
+        wake_.notify_one();
+    }
+
+    // everything posted so far is done
+    void Drain() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        idle_.wait(lock, [this] { return stopping_ || (jobs_.empty() && !busy_); });
+    }
+
+    // drops whatever is still queued
+    void Stop() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stopping_ = true;
+            jobs_.clear();
+        }
+        wake_.notify_one();
+        idle_.notify_all();
+        if (thread_.joinable()) {
+            thread_.join();
+        }
+    }
+
+private:
+    void Run() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        for (;;) {
+            wake_.wait(lock, [this] { return stopping_ || !jobs_.empty(); });
+            if (stopping_) {
+                return;
+            }
+            auto job = std::move(jobs_.front());
+            jobs_.pop_front();
+            busy_ = true;
+            lock.unlock();
+            job();
+            lock.lock();
+            busy_ = false;
+            if (jobs_.empty()) {
+                idle_.notify_all();
+            }
+        }
+    }
+
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    std::condition_variable idle_;
+    std::deque<std::function<void()>> jobs_;
+    std::thread thread_;
+    bool stopping_ = false;
+    bool busy_ = false;
+};
+
+// after g_client, stops first
+Worker g_worker;
 
 } // namespace
 
 void Initialize(const std::string& basicClientId, const std::string& basicTitle) {
-    g_client.Initialize(basicClientId, basicTitle);
+    g_worker.Post([=] { g_client.Initialize(basicClientId, basicTitle); });
 }
 
 void SetEnabled(bool enabled) {
-    g_client.SetEnabled(enabled);
+    g_enabled = enabled;
+    g_worker.Post([=] { g_client.SetEnabled(enabled); });
 }
 
 bool Enabled() {
-    return g_client.Enabled();
+    return g_enabled;
 }
 
 void SetClient(const std::string& clientId) {
-    g_client.SetClient(clientId);
+    g_worker.Post([=] { g_client.SetClient(clientId); });
 }
 
 void SetActivity(Activity activity) {
-    g_client.SetActivity(std::move(activity));
+    g_worker.Post([a = std::move(activity)]() mutable { g_client.SetActivity(std::move(a)); });
 }
 
 void SetModActivity(std::optional<Activity> activity) {
-    g_client.SetModActivity(std::move(activity));
+    g_worker.Post([a = std::move(activity)]() mutable { g_client.SetModActivity(std::move(a)); });
 }
 
 void SetBasicActivity(Activity activity) {
-    g_client.SetBasicActivity(std::move(activity));
+    g_worker.Post([a = std::move(activity)]() mutable { g_client.SetBasicActivity(std::move(a)); });
 }
 
 void SetJoin(JoinInfo join) {
-    g_client.SetJoin(std::move(join));
+    g_worker.Post([j = std::move(join)]() mutable { g_client.SetJoin(std::move(j)); });
 }
 
 std::string TakeJoinSecret(uint32_t waitMilliseconds) {
+    if (waitMilliseconds != 0) {
+        // boot query from an invite, needs the client set up first
+        g_worker.Drain();
+    }
     return g_client.TakeJoinSecret(waitMilliseconds);
 }
 
 void Reset() {
-    g_client.Reset();
+    g_worker.Post([] { g_client.Reset(); });
 }
 
 void Shutdown() {
+    g_worker.Stop();
     g_client.Shutdown();
 }
 
