@@ -44,7 +44,11 @@ mkdir -p build-linux
 cmake -S runtime -B build-linux "${common[@]}" \
         -DCMAKE_C_COMPILER="$tc/clang" -DCMAKE_CXX_COMPILER="$tc/clang++" \
         -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=lld -static-libstdc++ -static-libgcc $root/build-linux/glibc_compat.o" \
-        -DMKW_NATIVE_PREBUILT_DIR="$tools/squashfs-root/native-prebuilt" -DMKW_USE_PREBUILT_RUNTIME=ON
+        -DMKW_NATIVE_PREBUILT_DIR= -DMKW_USE_PREBUILT_RUNTIME=OFF \
+        -DBUILD_SHARED_LIBS=OFF -DAURORA_SDL3_PROVIDER=vendor -DAURORA_SDL3_LINKAGE=static -DSDL_INSTALL=OFF \
+        -DCMAKE_DISABLE_FIND_PACKAGE_absl=ON -DCMAKE_DISABLE_FIND_PACKAGE_PNG=ON \
+        -DCMAKE_DISABLE_FIND_PACKAGE_Freetype=ON -DFT_DISABLE_BZIP2=ON \
+        -DUSE_STATIC_MBEDTLS_LIBRARY=ON -DUSE_SHARED_MBEDTLS_LIBRARY=OFF
 ninja -C build-linux WiiCompiled
 done_
 
