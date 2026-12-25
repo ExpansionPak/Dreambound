@@ -147,7 +147,7 @@ impl App {
 
     fn set_install(&mut self, install: Install) {
         self.mods = Some(mods::Mods::new(Paths::for_install(&install)));
-        self.updates = Some(updates::Updates::new(install.clone()));
+        self.updates = (!install::launcher_updates()).then(|| updates::Updates::new(install.clone()));
         self.controls.set_install(install.clone());
         self.music = install.config_bool("launcher", "music").unwrap_or(true);
         self.install = Some(install);
@@ -579,6 +579,18 @@ impl App {
             let tone = if Some(c) == current { Tone::Gold } else { Tone::Ghost };
             channels = channels.push(skin::small(c.to_string(), tone, Some(Message::Updates(updates::Msg::SetChannel(c)))));
         }
+        let channels: Element<'_, Message> = match current {
+            Some(_) => row![
+                pop("Update channel", 17.0, skin::BAND_TEXT),
+                container(channels).padding(4).style(|_: &Theme| container::Style::default()
+                    .background(Color::from_rgba8(0xff, 0xff, 0xff, 0.75))
+                    .border(iced::Border { color: Color::from_rgb8(0xf2, 0xc9, 0x4c), width: 2.0, radius: 19.0.into() })),
+            ]
+            .spacing(12)
+            .align_y(Center)
+            .into(),
+            None => pop("RecompLauncher keeps this up to date", 17.0, skin::BAND_TEXT).into(),
+        };
         let mut foot = row![skin::star::<Message>(true, 24.0), skip("Changes apply the next time the game starts.", 14.0, skin::BROWN)]
             .spacing(8)
             .align_y(Center);
@@ -607,10 +619,7 @@ impl App {
                 184.0,
                 924.0,
                 row![
-                    pop("Update channel", 17.0, skin::BAND_TEXT),
-                    container(channels).padding(4).style(|_: &Theme| container::Style::default()
-                        .background(Color::from_rgba8(0xff, 0xff, 0xff, 0.75))
-                        .border(iced::Border { color: Color::from_rgb8(0xf2, 0xc9, 0x4c), width: 2.0, radius: 19.0.into() })),
+                    channels,
                     // takes what is left, the button keeps its size
                     online,
                     // controls moved off Home in DX's layout, so they're reached from here

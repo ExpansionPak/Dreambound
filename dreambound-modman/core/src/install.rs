@@ -17,15 +17,22 @@ const POINTER_FILE: &str = "launcher.toml";
 #[derive(Debug, Clone, PartialEq)]
 pub struct Install {
     pub root: PathBuf,
+    // the game, when it isn't in root/bin
+    program: Option<PathBuf>,
 }
 
 impl Install {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self { root: root.into(), program: None }
+    }
+
+    /// started by RecompLauncher: the game stays where it was unpacked, everything we write goes in data
+    pub fn in_launcher(data: PathBuf) -> Self {
+        Self { root: std::path::absolute(&data).unwrap_or(data), program: payload_dir() }
     }
 
     pub fn bin(&self) -> PathBuf {
-        self.root.join("bin")
+        self.program.clone().unwrap_or_else(|| self.root.join("bin"))
     }
 
     pub fn exe(&self) -> PathBuf {
@@ -246,9 +253,22 @@ pub fn portable_root(start: &Path) -> Option<PathBuf> {
     None
 }
 
+/// the folder RecompLauncher keeps everything we write in
+pub fn launcher_data() -> Option<PathBuf> {
+    std::env::var_os("RECOMPLAUNCHER_DATA").filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// RecompLauncher installs our updates, so we don't
+pub fn launcher_updates() -> bool {
+    std::env::var_os("RECOMPLAUNCHER").is_some_and(|v| v == "1") || launcher_data().is_some()
+}
+
 pub fn find_install(arg: Option<PathBuf>) -> Option<Install> {
     if let Some(dir) = arg {
         return Some(Install::new(std::path::absolute(&dir).unwrap_or(dir)));
+    }
+    if let Some(data) = launcher_data() {
+        return Some(Install::in_launcher(data));
     }
     if let Some(root) = exe_dir().and_then(|d| portable_root(&d)) {
         let install = Install::new(root);
@@ -298,6 +318,10 @@ fn remembered() -> Option<Install> {
 }
 
 pub fn remember(install: &Install) -> Result<()> {
+    // it knows where we are
+    if launcher_data().is_some() {
+        return Ok(());
+    }
     let dir = config_dir();
     fs::create_dir_all(&dir)?;
     let mut doc = toml_edit::DocumentMut::new();
