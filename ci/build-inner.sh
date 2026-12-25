@@ -93,7 +93,7 @@ pack() {
     mkdir -p "$d/bin"
     cp "$exe" "$d/bin/KirbyRecomp${exe##*WiiCompiled}"
     cp -r "$ASSETS/bin-extras/." "$d/bin/"
-    cp "$launcher" "$d/"
+    cp "$launcher" recomplauncher.json "$d/"
     for f in "$@"; do cp "$f" "$d/bin/"; done
     "$mingw/bin/llvm-strip" "$d/bin/KirbyRecomp"* "$d/$(basename "$launcher")"
     echo "$BUILD_SHA" > "$d/bin/build.txt"
