@@ -119,9 +119,28 @@ bool Same(const FrameInput::Input& a, const FrameInput::Input& b) {
            a.pointerX == b.pointerX && a.pointerY == b.pointerY;
 }
 
+// windows recordings end lines with \r\n
+bool ReadLine(std::istream& in, std::string& line) {
+    if (!std::getline(in, line)) {
+        return false;
+    }
+    if (!line.empty() && line.back() == '\r') {
+        line.pop_back();
+    }
+    return true;
+}
+
+// replays come from strangers, nothing goes outside the replay nand
+bool StaysInside(const fs::path& rel) {
+    if (rel.empty() || rel.has_root_path()) {
+        return false;
+    }
+    return std::none_of(rel.begin(), rel.end(), [](const fs::path& part) { return part == ".."; });
+}
+
 void StartRecording(const fs::path& logDir) {
     g_path = logDir / "inputs.dbreplay";
-    g_out.open(g_path, std::ios::out | std::ios::trunc);
+    g_out.open(g_path, std::ios::out | std::ios::trunc | std::ios::binary);
     if (!g_out) {
         RT_LOG(RT_TAG_RUNTIME) << "[replay] can't write " << RuntimeConfigFile::PathToUtf8(g_path) << std::endl;
         return;
@@ -155,9 +174,9 @@ void StartRecording(const fs::path& logDir) {
 }
 
 void StartReplay(const fs::path& logDir, const std::string& replayPath, double speed) {
-    std::ifstream in(fs::u8path(replayPath));
+    std::ifstream in(fs::u8path(replayPath), std::ios::binary);
     std::string line;
-    if (!in || !std::getline(in, line) || line != kMagic) {
+    if (!in || !ReadLine(in, line) || line != kMagic) {
         RT_LOG(RT_TAG_RUNTIME) << "[replay] not a replay file: " << replayPath << std::endl;
         return;
     }
@@ -166,7 +185,7 @@ void StartReplay(const fs::path& logDir, const std::string& replayPath, double s
     fs::remove_all(nand, ec);
     fs::create_directories(nand, ec);
     size_t files = 0;
-    while (std::getline(in, line)) {
+    while (ReadLine(in, line)) {
         std::istringstream s(line);
         std::string tag;
         s >> tag;
@@ -194,10 +213,11 @@ void StartReplay(const fs::path& logDir, const std::string& replayPath, double s
         } else if (tag == "nand") {
             std::string rel, data;
             s >> rel >> data;
-            const fs::path out = nand / fs::u8path(rel);
-            if (rel.empty() || rel.find("..") != std::string::npos) {
+            if (!StaysInside(fs::u8path(rel))) {
+                RT_LOG(RT_TAG_RUNTIME) << "[replay] skipped a file outside the nand: " << rel << std::endl;
                 continue;
             }
+            const fs::path out = nand / fs::u8path(rel);
             fs::create_directories(out.parent_path(), ec);
             const std::vector<uint8_t> bytes = Decode(data);
             std::ofstream f(out, std::ios::binary | std::ios::trunc);
