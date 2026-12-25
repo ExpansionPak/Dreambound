@@ -2,7 +2,8 @@
 
 use crate::install::{Install, Progress, extract_disc, inspect_disc, is_data_dir};
 use anyhow::{Context, Result, anyhow, bail};
-use std::fs;
+use std::fs::{self, TryLockError};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -35,6 +36,34 @@ fn is_current(out: &Path, image: Option<&Path>) -> bool {
     is_data_dir(out) && image.and_then(stamp).is_none_or(|s| s == have)
 }
 
+// some drives have no file locks, that's no reason to stop
+fn held(lock: Result<(), TryLockError>) -> bool {
+    matches!(lock, Err(TryLockError::WouldBlock))
+}
+
+// inspect_disc only has a text for us. what the system said about reading the image, None when it's about the disc
+fn read_error(image: &Path) -> Option<String> {
+    let read = || {
+        let disc = nod::read::DiscReader::new(image, &Default::default())?;
+        disc.open_partition_kind(nod::common::PartitionKind::Data, &Default::default())?.meta()
+    };
+    match read() {
+        // the first ones are nod's own, for what's in the file
+        Err(nod::Error::Io(_, e)) => match e.kind() {
+            ErrorKind::InvalidData | ErrorKind::InvalidInput | ErrorKind::UnexpectedEof | ErrorKind::Unsupported | ErrorKind::Other => None,
+            _ => {
+                // nod puts where it was in front of it
+                let mut why: &dyn std::error::Error = &e;
+                while let Some(source) = why.source() {
+                    why = source;
+                }
+                Some(why.to_string())
+            }
+        },
+        _ => None,
+    }
+}
+
 /// unpacks the image, or does nothing when that's already done. true: it unpacked
 pub fn run(install: &Install, image: Option<&Path>, say: impl Fn(f32, &str)) -> Result<bool> {
     let out = install.default_data_dir();
@@ -42,12 +71,12 @@ pub fn run(install: &Install, image: Option<&Path>, say: impl Fn(f32, &str)) -> 
     fs::create_dir_all(&dir).with_context(|| format!("can't create {}", dir.display()))?;
     // the os drops it when we get killed
     let lock = fs::File::create(dir.join(LOCK)).with_context(|| format!("can't write to {}", dir.display()))?;
-    if lock.try_lock().is_err() {
+    if held(lock.try_lock()) {
         bail!("Dreambound is already being set up.");
     }
     let staging = dir.join(STAGING);
     clear(&staging)?;
-    fs::create_dir_all(install.mods_dir())?;
+    fs::create_dir_all(install.mods_dir()).with_context(|| format!("can't create {}", install.mods_dir().display()))?;
     if is_current(&out, image) {
         if !install.disc_ready() {
             install.set_dvd_root(&out)?;
@@ -57,7 +86,13 @@ pub fn run(install: &Install, image: Option<&Path>, say: impl Fn(f32, &str)) -> 
 
     let image = image.ok_or_else(|| anyhow!("The unpacked game is missing. Pick your disc image again."))?;
     say(0.0, "Reading your disc");
-    inspect_disc(image).map_err(|e| WrongDisc(e.to_string()))?;
+    if let Err(e) = inspect_disc(image) {
+        return Err(match read_error(image) {
+            Some(why) => anyhow!("Couldn't read {}: {why}", image.display()),
+            None => WrongDisc(e.to_string()).into(),
+        });
+    }
+    fs::create_dir_all(&staging).with_context(|| format!("can't write to {}", staging.display()))?;
     let done = unpack(image, &staging, &say).and_then(|()| {
         if let Some(s) = stamp(image) {
             fs::write(staging.join(STAMP), s)?;
@@ -161,6 +196,40 @@ mod tests {
         fs::write(&image, b"not a disc").unwrap();
         assert!(run(&install, Some(&image), |_, _| {}).unwrap_err().is::<WrongDisc>());
         assert!(is_data_dir(&install.default_data_dir()));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    // only another setup counts, not a drive without locks
+    #[test]
+    fn no_locks_on_this_drive() {
+        assert!(held(Err(TryLockError::WouldBlock)));
+        assert!(!held(Err(TryLockError::Error(ErrorKind::Unsupported.into()))));
+        assert!(!held(Ok(())));
+    }
+
+    #[test]
+    fn unreadable_isnt_wrong() {
+        let root = folder("read");
+        let install = Install::new(&root);
+        let image = root.join("disc.iso");
+        fs::write(&image, [0; 0x100]).unwrap();
+        #[cfg(windows)]
+        let locked = std::os::windows::fs::OpenOptionsExt::share_mode(fs::File::options().read(true), 0).open(&image).unwrap();
+        #[cfg(unix)]
+        let locked = fs::set_permissions(&image, std::os::unix::fs::PermissionsExt::from_mode(0)).unwrap();
+        // root reads everything
+        if fs::File::open(&image).is_err() {
+            let e = run(&install, Some(&image), |_, _| {}).unwrap_err();
+            assert!(!e.is::<WrongDisc>(), "{e}");
+        }
+        #[allow(clippy::drop_non_drop, dropping_copy_types)]
+        drop(locked);
+        fs::remove_file(&image).unwrap();
+        for bytes in [&b""[..], b"short", &[0; 0x50000]] {
+            fs::write(&image, bytes).unwrap();
+            let e = run(&install, Some(&image), |_, _| {}).unwrap_err();
+            assert!(e.is::<WrongDisc>(), "{e}");
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 
