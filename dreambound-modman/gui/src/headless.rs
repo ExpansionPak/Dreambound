@@ -5,7 +5,6 @@ use modman_core::install::Install;
 use modman_core::prepare::{self, WrongDisc};
 use std::io::Write;
 use std::path::Path;
-use std::time::Duration;
 
 const FAILED: i32 = 1;
 const NOT_SET_UP: i32 = 20;
@@ -37,27 +36,15 @@ pub fn prepare(install: Option<&Install>, image: Option<&Path>) -> i32 {
     0
 }
 
-/// starts the game and stays until it closes, returns its exit code
+/// starts the game and stays until it closes, also through an online match, returns its exit code
 pub fn play(install: Option<&Install>) -> i32 {
     let Some(install) = install.filter(|i| i.disc_ready()) else {
         line("The disc isn't set up yet.");
         return NOT_SET_UP;
     };
     let paths = Paths::for_install(install);
-    let status = match modman_core::launch_child(&paths).and_then(|mut c| Ok(c.wait()?)) {
-        Ok(s) => s,
-        Err(e) => {
-            line(&format!("Couldn't start the game: {e:#}"));
-            return FAILED;
-        }
-    };
-    // an online match runs in a new process
-    while modman_core::game_running(&paths) {
-        std::thread::sleep(Duration::from_millis(500));
-    }
-    #[cfg(unix)]
-    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
-        return 128 + signal;
-    }
-    status.code().unwrap_or(FAILED)
+    modman_core::session::play(&paths).unwrap_or_else(|e| {
+        line(&format!("Couldn't start the game: {e:#}"));
+        FAILED
+    })
 }

@@ -108,6 +108,17 @@ mod tests {
         dir
     }
 
+    fn run(install: &Install, image: Option<&Path>, say: impl Fn(f32, &str)) -> Result<bool> {
+        // a process another test starts can hold on to our lock until it's running
+        for _ in 0..20 {
+            match super::run(install, image, &say) {
+                Err(e) if e.to_string().contains("already being set up") => std::thread::sleep(Duration::from_millis(20)),
+                done => return done,
+            }
+        }
+        super::run(install, image, &say)
+    }
+
     fn unpacked(install: &Install, stamp: Option<&str>) {
         let out = install.default_data_dir();
         fs::create_dir_all(out.join("files")).unwrap();
