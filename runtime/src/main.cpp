@@ -1,4 +1,5 @@
 #include "kirby_fixes.h"
+#include "log_scrub.h"
 #include "guest_clock.h"
 #include "savestate.h"
 #include <algorithm>
@@ -283,6 +284,7 @@ void WriteProcessTranscriptChunk(ProcessTranscriptState& state, const char* data
 
 void PumpTranscriptPipe(ProcessTranscriptState& state, int readFd, int mirrorFd) {
     std::array<char, 4096> buffer{};
+    LogScrub::Scrubber scrubber;
     for (;;) {
 #if defined(_WIN32)
         const int bytesRead = _read(readFd, buffer.data(), static_cast<unsigned int>(buffer.size()));
@@ -312,8 +314,11 @@ void PumpTranscriptPipe(ProcessTranscriptState& state, int readFd, int mirrorFd)
             }
         }
 
-        WriteProcessTranscriptChunk(state, buffer.data(), static_cast<size_t>(bytesRead));
+        const std::string text = scrubber.Feed({buffer.data(), static_cast<size_t>(bytesRead)});
+        WriteProcessTranscriptChunk(state, text.data(), text.size());
     }
+    const std::string rest = scrubber.Finish();
+    WriteProcessTranscriptChunk(state, rest.data(), rest.size());
 }
 
 #if defined(_WIN32)
@@ -479,7 +484,7 @@ void InitializeProcessTranscript(int argc, char** argv) {
             if (i != 0) {
                 state.file << ' ';
             }
-            state.file << argv[i];
+            state.file << LogScrub::Clean(argv[i]);
         }
         state.file << "\n";
         state.file.flush();
@@ -723,10 +728,12 @@ void WriteFatalLogImpl(std::string_view reason, std::string_view extraDetails = 
     std::string fileName = "crash_";
     fileName.append(reason);
     fileName.append(".txt");
-    std::ofstream out(runDirectory / fileName, std::ios::out | std::ios::trunc);
-    if (!out) {
+    std::ofstream file(runDirectory / fileName, std::ios::out | std::ios::trunc);
+    if (!file) {
         return;
     }
+    LogScrub::Buffer cleaned(file);
+    std::ostream out(&cleaned);
 
     const auto now = std::chrono::system_clock::now();
     const auto nowSecs = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
