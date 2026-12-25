@@ -12,6 +12,8 @@ use std::time::Duration;
 use ureq::ResponseExt;
 
 pub const STOCK_REPO: &str = "ExpansionPak/Dreambound-mods";
+// they are all in one release there
+const STOCK_TAG: &str = "mods";
 const REPOS_FILE: &str = "repos.toml";
 const SOURCE_FILE: &str = ".source.toml";
 
@@ -464,6 +466,41 @@ pub fn first_boot(mods_dir: &Path) -> Result<Vec<String>> {
     Ok(done)
 }
 
+/// first_boot for the setup without a window: the mods come from a folder that was shipped with us, not from the internet.
+/// again after every update, what the player turned off or added stays. does nothing without that folder
+pub fn install_shipped(mods_dir: &Path, shipped: &Path) -> Result<()> {
+    let text = match fs::read_to_string(shipped.join("index.toml")) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).with_context(|| format!("can't read {}", shipped.display())),
+    };
+    let index: Index = toml::from_str(&text).with_context(|| format!("bad index.toml in {}", shipped.display()))?;
+    seed(mods_dir)?;
+    for entry in index.mods.into_iter().filter(|e| valid_id(&e.id)) {
+        let there = mods_dir.join(&entry.id);
+        // the player has another mod with this name, or got a newer one from Get mods
+        let theirs = there.is_dir() && !owns(STOCK_REPO, source_of(&there).map(|s| s.repo).as_deref());
+        if theirs || read_manifest(&there).is_ok_and(|m| newer(m.version.as_deref().unwrap_or(""), &entry.version)) {
+            continue;
+        }
+        let zip = shipped.join(&entry.asset);
+        let remote = Remote {
+            repo: STOCK_REPO.into(),
+            name: entry.name.unwrap_or_else(|| entry.id.clone()),
+            id: Some(entry.id),
+            version: entry.version,
+            description: entry.description.unwrap_or_default(),
+            tag: STOCK_TAG.into(),
+            file: entry.asset,
+            asset: String::new(),
+            sha256: entry.sha256,
+        };
+        verify(&remote, &zip).with_context(|| zip.display().to_string())?;
+        install_zip(mods_dir, &remote, &zip, false)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -535,6 +572,79 @@ mod tests {
         assert!(install_zip(&dir.join("mods"), &r, &dir.join("bad"), false).is_err() && still());
         r.repo = STOCK_REPO.into();
         assert!(install_zip(&dir.join("mods"), &r, &dir.join("bad"), false).is_ok() && !still());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // what --prepare does after every update
+    #[test]
+    fn an_update_keeps_what_the_player_did() {
+        let dir = std::env::temp_dir().join(format!("dreambound-shipped-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (mods, shipped) = (dir.join("mods"), dir.join("stock-mods"));
+        fs::create_dir_all(&shipped).unwrap();
+        // nothing shipped, and their window still asks
+        install_shipped(&mods, &shipped).unwrap();
+        assert!(!seeded(&mods));
+
+        let ship = |version: &str| {
+            let mut index = String::new();
+            for (id, extra) in [("dreamkit", ""), ("netplay", "keep = [\"netplay.txt\"]\n"), ("skip-strap", "")] {
+                let asset = format!("{id}-{version}.zip");
+                let mut zip = zip::ZipWriter::new(fs::File::create(shipped.join(&asset)).unwrap());
+                let toml = format!("id = \"{id}\"\nversion = \"{version}\"\n{extra}[code]\nlinux = \"x.so\"\nwindows = \"x.dll\"\n");
+                for (name, text) in [("mod.toml", toml.as_str()), ("x.so", version), ("x.dll", version), ("netplay.txt", "delay = 3\n")] {
+                    zip.start_file(format!("{id}/{name}"), zip::write::SimpleFileOptions::default()).unwrap();
+                    std::io::Write::write_all(&mut zip, text.as_bytes()).unwrap();
+                }
+                zip.finish().unwrap();
+                let sha: String = Sha256::digest(fs::read(shipped.join(&asset)).unwrap()).iter().map(|b| format!("{b:02x}")).collect();
+                index += &format!("[[mod]]\nid = \"{id}\"\nversion = \"{version}\"\nasset = \"{asset}\"\nsha256 = \"{sha}\"\n");
+            }
+            fs::write(shipped.join("index.toml"), index).unwrap();
+        };
+        let read = |file: &str| fs::read_to_string(mods.join(file)).unwrap();
+        let on = || -> Vec<(String, bool)> { Mods::open(&mods).unwrap().infos().into_iter().map(|m| (m.id, m.enabled)).collect() };
+        let list = |l: &[(&str, bool)]| -> Vec<(String, bool)> { l.iter().map(|(id, on)| (id.to_string(), *on)).collect() };
+
+        // first setup: everything on
+        ship("1.0");
+        install_shipped(&mods, &shipped).unwrap();
+        assert_eq!(on(), list(&[("dreamkit", true), ("netplay", true), ("skip-strap", true)]));
+
+        // the player turns one off, picks a name and adds a mod, first in the order
+        fs::create_dir_all(dir.join("cool-hats/files")).unwrap();
+        fs::write(dir.join("cool-hats/mod.toml"), "id = \"cool-hats\"\nversion = \"1\"\n").unwrap();
+        fs::write(dir.join("cool-hats/files/hat.txt"), "hat").unwrap();
+        let mut m = Mods::open(&mods).unwrap();
+        m.install(&dir.join("cool-hats"), true, false, false).unwrap();
+        m.move_to("cool-hats", 0).unwrap();
+        m.set_enabled("skip-strap", false).unwrap();
+        m.save().unwrap();
+        crate::set_online_name(&mods, "Bob").unwrap();
+        let after = list(&[("cool-hats", true), ("dreamkit", true), ("netplay", true), ("skip-strap", false)]);
+
+        ship("1.1");
+        install_shipped(&mods, &shipped).unwrap();
+        for id in ["dreamkit", "netplay", "skip-strap"] {
+            assert_eq!(read(&format!("{id}/x.so")), "1.1");
+        }
+        assert_eq!(on(), after);
+        assert_eq!(read("netplay/netplay.txt"), "delay = 3\nname = Bob\n");
+        assert_eq!(read("cool-hats/files/hat.txt"), "hat");
+
+        // a newer one from Get mods stays, so does someone else's with the same name
+        fs::write(mods.join("dreamkit/mod.toml"), read("dreamkit/mod.toml").replace("1.1", "2.0")).unwrap();
+        fs::write(mods.join("skip-strap").join(SOURCE_FILE), "repo = \"someone/mods\"\ntag = \"1\"\n").unwrap();
+        ship("1.2");
+        install_shipped(&mods, &shipped).unwrap();
+        assert_eq!([read("dreamkit/x.so"), read("netplay/x.so"), read("skip-strap/x.so")], ["1.1", "1.2", "1.1"]);
+        assert_eq!(on(), after);
+
+        // damaged: not installed, the old one stays
+        ship("1.3");
+        fs::write(shipped.join("netplay-1.3.zip"), b"x").unwrap();
+        assert!(install_shipped(&mods, &shipped).is_err());
+        assert_eq!(read("netplay/x.so"), "1.2");
         let _ = fs::remove_dir_all(&dir);
     }
 

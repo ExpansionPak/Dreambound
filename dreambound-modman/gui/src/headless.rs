@@ -1,11 +1,13 @@
 // what a launcher starts instead of our window
 
 use modman_core::Paths;
-use modman_core::install::Install;
+use modman_core::install::{self, Install};
 use modman_core::prepare::{self, WrongDisc};
 use std::io::Write;
 use std::path::Path;
 
+// next to our program, not in every download
+const STOCK_MODS: &str = "stock-mods";
 const FAILED: i32 = 1;
 const NOT_SET_UP: i32 = 20;
 
@@ -15,13 +17,14 @@ fn line(text: &str) {
     let _ = writeln!(out, "{text}").and_then(|()| out.flush());
 }
 
-/// unpacks the disc image, returns the exit code
+/// unpacks the disc image and installs the stock mods, returns the exit code
 pub fn prepare(install: Option<&Install>, image: Option<&Path>) -> i32 {
     let Some(install) = install else {
         line("Nowhere to set up. Use --install <folder>.");
         return FAILED;
     };
-    match prepare::run(install, image, |at, text| line(&format!("progress {at:.2} {text}"))) {
+    let stock_mods = install::exe_dir().unwrap_or_default().join(STOCK_MODS);
+    match prepare::run(install, image, &stock_mods, |at, text| line(&format!("progress {at:.2} {text}"))) {
         Ok(true) => line("progress 1 Ready to play"),
         Ok(false) => line("progress 1 Already set up"),
         Err(e) => {

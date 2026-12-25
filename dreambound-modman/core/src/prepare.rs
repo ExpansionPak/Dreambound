@@ -1,6 +1,7 @@
 // the wizard's disc step without a window, for launchers
 
 use crate::install::{Install, Progress, extract_disc, inspect_disc, is_data_dir};
+use crate::remote;
 use anyhow::{Context, Result, anyhow, bail};
 use std::fs::{self, TryLockError};
 use std::io::ErrorKind;
@@ -83,8 +84,8 @@ fn read_error(image: &Path) -> Option<String> {
     }
 }
 
-/// unpacks the image, or does nothing when that's already done. true: it unpacked
-pub fn run(install: &Install, image: Option<&Path>, say: impl Fn(f32, &str)) -> Result<bool> {
+/// unpacks the image, or does nothing when that's already done, and installs the mods in stock_mods. true: it unpacked
+pub fn run(install: &Install, image: Option<&Path>, stock_mods: &Path, say: impl Fn(f32, &str)) -> Result<bool> {
     let out = install.default_data_dir();
     let dir = out.parent().map(Path::to_path_buf).unwrap_or_default();
     fs::create_dir_all(&dir).with_context(|| format!("can't create {}", dir.display()))?;
@@ -96,14 +97,22 @@ pub fn run(install: &Install, image: Option<&Path>, say: impl Fn(f32, &str)) -> 
     let staging = dir.join(STAGING);
     clear(&staging)?;
     fs::create_dir_all(install.mods_dir()).with_context(|| format!("can't create {}", install.mods_dir().display()))?;
-    if is_current(&out, image) {
-        if !install.disc_ready() {
-            install.set_dvd_root(&out)?;
-        }
-        return Ok(false);
+    let unpacks = !is_current(&out, image);
+    if unpacks {
+        unpack_new(find_image(&out, image)?, &staging, &out, &say)?;
     }
+    if unpacks || !install.disc_ready() {
+        install.set_dvd_root(&out)?;
+    }
+    // the game works without them, so that's no failed setup, same as in the wizard
+    if let Err(e) = remote::install_shipped(&install.mods_dir(), stock_mods) {
+        say(0.99, &format!("Couldn't install the stock mods: {e:#}"));
+    }
+    Ok(unpacks)
+}
 
-    let image = find_image(&out, image)?;
+// the old files stay until the new ones are complete
+fn unpack_new(image: &Path, staging: &PathBuf, out: &PathBuf, say: &impl Fn(f32, &str)) -> Result<()> {
     say(0.0, "Reading your disc");
     if let Err(e) = inspect_disc(image) {
         return Err(match read_error(image) {
@@ -111,20 +120,18 @@ pub fn run(install: &Install, image: Option<&Path>, say: impl Fn(f32, &str)) -> 
             None => WrongDisc(e.to_string()).into(),
         });
     }
-    fs::create_dir_all(&staging).with_context(|| format!("can't write to {}", staging.display()))?;
-    let done = unpack(image, &staging, &say).and_then(|()| {
+    fs::create_dir_all(staging).with_context(|| format!("can't write to {}", staging.display()))?;
+    let done = unpack(image, staging, say).and_then(|()| {
         if let Some(s) = stamp(image) {
             fs::write(staging.join(STAMP), s)?;
         }
-        clear(&out)?;
-        fs::rename(&staging, &out).with_context(|| format!("can't write {}", out.display()))
+        clear(out)?;
+        fs::rename(staging, out).with_context(|| format!("can't write {}", out.display()))
     });
     if done.is_err() {
-        let _ = clear(&staging);
+        let _ = clear(staging);
     }
-    done?;
-    install.set_dvd_root(&out)?;
-    Ok(true)
+    done
 }
 
 fn clear(dir: &PathBuf) -> Result<()> {
@@ -162,15 +169,16 @@ mod tests {
         dir
     }
 
+    // without mods in the download
     fn run(install: &Install, image: Option<&Path>, say: impl Fn(f32, &str)) -> Result<bool> {
         // a process another test starts can hold on to our lock until it's running
         for _ in 0..20 {
-            match super::run(install, image, &say) {
+            match super::run(install, image, &install.root.join("stock-mods"), &say) {
                 Err(e) if e.to_string().contains("already being set up") => std::thread::sleep(Duration::from_millis(20)),
                 done => return done,
             }
         }
-        super::run(install, image, &say)
+        super::run(install, image, &install.root.join("stock-mods"), &say)
     }
 
     fn unpacked(install: &Install, stamp: Option<&str>) {
