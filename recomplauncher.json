@@ -22,7 +22,8 @@
   },
   "start": {
     "program": ["Dreambound.exe", "Dreambound"],
-    "args": ["--play"]
+    "args": ["--play"],
+    "opens": "game"
   },
   "exit_codes": {
     "20": "The disc isn't set up yet. Set the game up again on its page."
