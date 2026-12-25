@@ -28,6 +28,9 @@
 
 #if !defined(_WIN32)
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 #endif
 
 #if defined(_WIN32)
@@ -1151,6 +1154,74 @@ void InstallSehLogger() {
     }
 }
 #else
+#if defined(__linux__)
+// vulkan add-ons (overlays, frame generation) can crash the game on startup, start over once without them
+// signal handlers can't allocate, all of it is ready beforehand
+struct GraphicsRetry {
+    std::string exe;
+    std::vector<std::string> text;
+    std::vector<char*> args;
+    std::vector<char*> env;
+    int out = -1;
+    int err = -1;
+    std::atomic<bool> armed{false};
+};
+GraphicsRetry g_graphicsRetry;
+constexpr const char* kLayersOff = "VK_LOADER_LAYERS_DISABLE";
+constexpr const char* kRetried = "DREAMBOUND_GRAPHICS_RETRY";
+
+void ArmGraphicsRetry() {
+    if (std::getenv(kRetried)) {
+        RT_LOG(RT_TAG_RUNTIME) << "opening the graphics driver crashed, vulkan add-ons are off now" << std::endl;
+        return;
+    }
+    // set by hand, already off
+    if (std::getenv(kLayersOff)) {
+        return;
+    }
+    auto& r = g_graphicsRetry;
+    std::error_code ec;
+    r.exe = std::filesystem::read_symlink("/proc/self/exe", ec).string();
+    std::ifstream file("/proc/self/cmdline", std::ios::binary);
+    for (std::string arg; std::getline(file, arg, '\0');) {
+        r.text.push_back(arg);
+    }
+    const size_t argCount = r.text.size();
+    for (char** e = environ; *e; ++e) {
+        r.text.emplace_back(*e);
+    }
+    r.text.push_back(std::string(kLayersOff) + "=~implicit~");
+    r.text.push_back(std::string(kRetried) + "=1");
+    for (size_t i = 0; i < r.text.size(); ++i) {
+        (i < argCount ? r.args : r.env).push_back(r.text[i].data());
+    }
+    r.args.push_back(nullptr);
+    r.env.push_back(nullptr);
+    // the real stdio, ours is a pipe into this process
+    const char* out = std::getenv("DREAMBOUND_STDOUT_FD");
+    const char* err = std::getenv("DREAMBOUND_STDERR_FD");
+    r.out = out ? std::atoi(out) : -1;
+    r.err = err ? std::atoi(err) : -1;
+    r.armed = !r.exe.empty() && argCount > 0;
+}
+
+void RetryGraphics() {
+    auto& r = g_graphicsRetry;
+    if (!r.armed.exchange(false)) {
+        return;
+    }
+    if (r.out >= 0 && r.err >= 0) {
+        dup2(r.out, 1);
+        dup2(r.err, 2);
+    }
+    syscall(SYS_close_range, 3u, ~0u, 4u /* CLOSE_RANGE_CLOEXEC */);
+    sigset_t none;
+    sigemptyset(&none);
+    sigprocmask(SIG_SETMASK, &none, nullptr);
+    execve(r.exe.c_str(), r.args.data(), r.env.data());
+}
+#endif
+
 // POSIX counterpart to SehLogger above. Unlike Windows' AddVectoredExceptionHandler, which lets
 // GuestFlat and this module each install their own handler and defensively re-check each other,
 // sigaction only allows one handler per signal - the second registration replaces the first
@@ -1208,6 +1279,10 @@ void PosixMemoryFaultHandler(int sig, siginfo_t* info, void* ucontextVoid) {
         raise(sig);
         return;
     }
+
+#if defined(__linux__)
+    RetryGraphics();
+#endif
 
     // Guard against re-entrancy: if we crash while reporting, don't recurse.
     static std::atomic_flag s_inCrashHandler = ATOMIC_FLAG_INIT;
@@ -1503,7 +1578,13 @@ int RuntimeMain(int argc, char** argv) {
         // aurora_initialize does.
         Wiimote::ConfigureSdlHints(RuntimeConfigFile::WiiRemotesEnabled());
 
+#if defined(__linux__)
+        ArmGraphicsRetry();
+#endif
         const AuroraInfo auroraInfo = aurora_initialize(0, nullptr, &auroraConfig);
+#if defined(__linux__)
+        g_graphicsRetry.armed = false;
+#endif
         if (auroraInfo.initializationStatus != AURORA_INITIALIZATION_SUCCESS) {
             throw std::runtime_error(auroraInfo.initializationError != nullptr
                 ? auroraInfo.initializationError : "No supported graphics backend is available");
