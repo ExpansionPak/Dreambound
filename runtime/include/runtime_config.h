@@ -230,6 +230,17 @@ inline std::optional<std::filesystem::path> LauncherDataDirectory() {
     return ec ? std::filesystem::path(folder) : path;
 }
 
+// console.log goes in the folder of its run. RecompLauncher looks for a .log in the Logs folder
+// itself and no deeper, so when it started us the log goes next to that folder, with its name.
+inline std::filesystem::path ConsoleLogPath(const std::filesystem::path& runDirectory) {
+    if (LauncherDataDirectory()) {
+        std::filesystem::path path = runDirectory;
+        path += ".log";
+        return path;
+    }
+    return runDirectory / "console.log";
+}
+
 // The portable root this executable lives under, or nullopt for a normal installation. A folder
 // from RecompLauncher wins over portable.txt. The answer cannot change while the process runs, so
 // it is resolved exactly once: every user-state path derives from it and they must not disagree

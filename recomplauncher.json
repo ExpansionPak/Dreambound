@@ -35,7 +35,7 @@
   "config": [
     { "id": "main", "format": "toml", "file": [{ "path": "{data}/UserData/Config.toml" }] }
   ],
-  "saves": ["{data}/UserData/NAND", "{data}/UserData/Config.toml", "{data}/UserData/*.controller"],
+  "saves": ["{data}/UserData/NAND", "{data}/UserData/Config.toml", "{data}/UserData/*.controller", "{data}/UserData/keyboard_bindings.dat"],
   "folders": {
     "game": [{ "path": "{data}/game" }],
     "mods": [{ "path": "{data}/UserData/mods" }],
@@ -43,7 +43,7 @@
   },
   "actions": [
     { "id": "mods", "label": "Open Mods Folder", "help": "The game only loads the mods that modlist.toml in this folder turns on.", "open": "mods" },
-    { "id": "logs", "label": "Open Logs Folder", "help": "One folder for each run, kept for 4 days.", "open": "logs" }
+    { "id": "logs", "label": "Open Logs Folder", "help": "One log and one folder for each run, kept for 4 days.", "open": "logs" }
   ],
   "settings": [
     {

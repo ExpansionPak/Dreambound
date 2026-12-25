@@ -38,6 +38,8 @@ int main() {
     {
         const auto data = std::filesystem::temp_directory_path() / RuntimeConfigFile::PathFromUtf8("launcher d\xc3\xa4ta");
         if (!Require(!RuntimeConfigFile::LauncherDataDirectory(), "a launcher folder appeared without one being set")) return 1;
+        const auto run = data / "UserData" / "Logs" / "base_1_pid2";
+        if (!Require(RuntimeConfigFile::ConsoleLogPath(run) == run / "console.log", "the log left its run folder")) return 1;
 #ifdef _WIN32
         _wputenv_s(L"RECOMPLAUNCHER_DATA", L"");
 #else
@@ -52,6 +54,8 @@ int main() {
         if (!Require(RuntimeConfigFile::LauncherDataDirectory() == data &&
                          RuntimeConfigFile::ApplicationDataDirectory() == data / "UserData",
                      "the launcher's folder was not used")) return 1;
+        if (!Require(RuntimeConfigFile::ConsoleLogPath(run) == data / "UserData" / "Logs" / "base_1_pid2.log",
+                     "the launcher can't find the log")) return 1;
     }
     {
         std::istringstream input("[video]\nframe_interpolation_fps = 240\n");

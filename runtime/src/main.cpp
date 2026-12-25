@@ -456,7 +456,7 @@ void InitializeProcessTranscript(int argc, char** argv) {
         return;
     }
 
-    const std::filesystem::path path = GetRunLogDirectory() / "console.log";
+    const std::filesystem::path path = RuntimeConfigFile::ConsoleLogPath(GetRunLogDirectory());
     state.file.open(path, std::ios::out | std::ios::trunc | std::ios::binary);
     if (!state.file) {
         return;
