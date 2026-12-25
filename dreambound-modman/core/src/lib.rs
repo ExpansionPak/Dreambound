@@ -4,6 +4,7 @@ pub mod install;
 pub mod pad;
 pub mod remote;
 pub mod signed;
+pub mod trusted;
 pub mod update;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -95,8 +96,8 @@ impl std::fmt::Display for CodeMod {
 impl std::error::Error for CodeMod {}
 
 // code for any system counts
-fn ask_code(m: &Manifest, from: &str, code_ok: bool) -> Result<()> {
-    if m.code.is_some() && !code_ok {
+fn ask_code(m: &Manifest, root: &Path, mods_dir: &Path, from: &str, code_ok: bool) -> Result<()> {
+    if m.code.is_some() && !code_ok && !trusted::approved(mods_dir, &m.id, root) {
         let version = m.version.as_deref().unwrap_or("");
         let name = format!("{} {version}", m.name.as_deref().unwrap_or(&m.id));
         return Err(CodeMod { name: name.trim().into(), from: from.into() }.into());
@@ -356,11 +357,12 @@ impl Mods {
 
     // dir or zip, mod.toml at top or one level down, CodeMod error = has code and code_ok is off
     pub fn install(&mut self, source: &Path, enable: bool, replace: bool, code_ok: bool) -> Result<String> {
-        self.install_if(source, enable, replace, |m| ask_code(m, "a file", code_ok))
+        let dir = self.dir.clone();
+        self.install_if(source, enable, replace, |m, root| ask_code(m, root, &dir, "a file", code_ok))
     }
 
     // allow sees what's in the zip itself, before anything is replaced
-    fn install_if(&mut self, source: &Path, enable: bool, replace: bool, allow: impl Fn(&Manifest) -> Result<()>) -> Result<String> {
+    fn install_if(&mut self, source: &Path, enable: bool, replace: bool, allow: impl Fn(&Manifest, &Path) -> Result<()>) -> Result<String> {
         let staging = self.dir.join(".installing");
         let _ = fs::remove_dir_all(&staging);
         fs::create_dir_all(&staging)?;
@@ -375,7 +377,7 @@ impl Mods {
         staging: &Path,
         enable: bool,
         replace: bool,
-        allow: impl Fn(&Manifest) -> Result<()>,
+        allow: impl Fn(&Manifest, &Path) -> Result<()>,
     ) -> Result<String> {
         if source.is_dir() {
             copy_dir(source, staging)?;
@@ -389,7 +391,7 @@ impl Mods {
         if !valid_id(&manifest.id) {
             bail!("bad id {:?}", manifest.id);
         }
-        allow(&manifest)?;
+        allow(&manifest, &root)?;
         let target = self.dir.join(&manifest.id);
         if target.exists() {
             if !replace {

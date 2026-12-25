@@ -1,6 +1,7 @@
 // mod repos on github releases
 
 use crate::signed::{self, Seen};
+use crate::trusted::{self, Trusted};
 use crate::{Mods, ask_code, read_manifest, valid_id};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -86,6 +87,9 @@ struct Asset {
 struct Index {
     #[serde(default, rename = "mod")]
     mods: Vec<IndexEntry>,
+    // only read from our signed one
+    #[serde(default)]
+    trusted: Vec<Trusted>,
 }
 
 #[derive(Deserialize)]
@@ -192,7 +196,7 @@ fn parse_asset(name: &str) -> Option<(String, String)> {
 
 // latest release: index.toml if there is one, else <id>-<version>.zip assets, else one zip for the whole repo
 // ours has to be signed, seen = newest signed list so far
-pub fn fetch(repo: &str, seen: &mut Seen) -> Result<Vec<Remote>> {
+pub fn fetch(repo: &str, seen: &mut Seen, mods_dir: Option<&Path>) -> Result<Vec<Remote>> {
     let agent = agent();
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
     let text = get(&agent, &url, "application/vnd.github+json")
@@ -229,6 +233,9 @@ pub fn fetch(repo: &str, seen: &mut Seen) -> Result<Vec<Remote>> {
             *seen = signed::check(signed::ROOT, &files, seen, signed::now()).with_context(|| repo.to_string())?.1;
         }
         let index: Index = toml::from_str(&text).with_context(|| format!("bad index.toml in {repo}"))?;
+        if let Some(dir) = mods_dir.filter(|_| official(repo)) {
+            trusted::save(dir, &index.trusted)?;
+        }
         return Ok(index
             .mods
             .into_iter()
@@ -280,7 +287,7 @@ pub fn check(mods_dir: &Path) -> Check {
     let mut seen = Seen::load(mods_dir);
     let before = seen.clone();
     for repo in repos(mods_dir) {
-        let remotes = match fetch(&repo, &mut seen) {
+        let remotes = match fetch(&repo, &mut seen, Some(mods_dir)) {
             Ok(r) => r,
             Err(e) => {
                 out.errors.push(format!("{e:#}"));
@@ -361,7 +368,7 @@ fn install_zip(mods_dir: &Path, remote: &Remote, zip: &Path, code_ok: bool) -> R
     let old = old_id.map(|id| mods_dir.join(id)).filter(|f| f.is_dir());
     let kept = old.as_deref().map(keep_files).unwrap_or_default();
     let fresh = old.is_none();
-    let id = mods.install_if(zip, false, true, |m| {
+    let id = mods.install_if(zip, false, true, |m, root| {
         let id = m.id.as_str();
         if remote.id.as_deref().is_some_and(|want| want != id) {
             bail!("{} was NOT installed: it calls itself {id} inside", remote.name);
@@ -371,7 +378,7 @@ fn install_zip(mods_dir: &Path, remote: &Remote, zip: &Path, code_ok: bool) -> R
         if there.is_dir() && !owns(&remote.repo, source.as_deref()) {
             bail!("{} was NOT installed: it would replace {id}, which isn't from {}", remote.name, remote.repo);
         }
-        ask_code(m, &remote.repo, code_ok || remote.official())
+        ask_code(m, root, mods_dir, &remote.repo, code_ok || remote.official())
     })?;
     let folder = mods_dir.join(&id);
     for (rel, bytes) in kept {
@@ -521,6 +528,38 @@ mod tests {
         let _ = fs::remove_dir_all(&mods);
         r.repo = STOCK_REPO.into();
         assert!(install_zip(&mods, &r, &code, false).is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn approved_ones_dont_ask() {
+        let dir = std::env::temp_dir().join(format!("dreambound-approved-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (mods, code) = (dir.join("mods"), dir.join("cool-code"));
+        fs::create_dir_all(&mods).unwrap();
+        fs::create_dir_all(code.join("files/a")).unwrap();
+        let toml = "id = \"cool-code\"\nversion = \"1\"\nkeep = [\"mine.txt\"]\n[code]\nlinux = \"x.so\"\n";
+        for (f, t) in [("mod.toml", toml), ("x.so", "x"), ("mine.txt", "mine"), ("files/a/B.txt", "hi"), ("files/a.txt", "yo")] {
+            fs::write(code.join(f), t).unwrap();
+        }
+        // made by trusted.py
+        let sha = "b2f08d49c0956c14ca432719e1f8a39b4e06a2428b8e5144c23d48c43bc44336";
+        let one = |id: &str, sha: &str| Trusted { id: id.into(), version: "1".into(), sha256: sha.into() };
+        let install = || Mods::open(&mods).unwrap().install(&code, true, true, false).is_ok();
+        assert!(!install());
+        trusted::save(&mods, &[one("other", sha), one("cool-code", &"0".repeat(64))]).unwrap();
+        assert!(!install());
+        trusted::save(&mods, &[one("cool-code", sha)]).unwrap();
+        assert!(install());
+        // player's own file doesn't count, one byte of code does
+        fs::write(code.join("mine.txt"), "other").unwrap();
+        assert!(install());
+        fs::write(code.join("x.so"), "y").unwrap();
+        assert!(!install());
+        fs::write(code.join("x.so"), "x").unwrap();
+        // taken off again
+        trusted::save(&mods, &[]).unwrap();
+        assert!(!install());
         let _ = fs::remove_dir_all(&dir);
     }
 }

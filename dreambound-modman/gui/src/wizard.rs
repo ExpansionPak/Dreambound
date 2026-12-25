@@ -227,7 +227,7 @@ impl Wizard {
                     if self.stock.as_ref().is_none_or(|s| s.is_err()) {
                         self.stock = None;
                         return Task::perform(
-                            blocking(|| remote::fetch(remote::STOCK_REPO, &mut Default::default()).map_err(|e| format!("{e:#}"))),
+                            blocking(|| remote::fetch(remote::STOCK_REPO, &mut Default::default(), None).map_err(|e| format!("{e:#}"))),
                             |r| Message::Wizard(Msg::StockFetched(r)),
                         );
                     }
