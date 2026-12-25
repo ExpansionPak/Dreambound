@@ -16,6 +16,7 @@
 #include "runtime_config.h"
 #include "runtime_log.h"
 
+#include <cstdlib>
 #include <algorithm>
 #include <cctype>
 #include <fstream>
@@ -124,7 +125,10 @@ std::vector<RuntimeRiivolution::Overlay> RiivoDiscoverRoots() {
     // Discovery order is precedence order: DVDInit applies the roots in
     // reverse, so an explicitly configured root (command line first, then
     // Config.toml) always outranks the mod manifest.
-    for (const auto& root : RuntimeConfigFile::OverlayRoots()) {
+    // online, extra files on one side desync
+    static const std::vector<std::string> kNone;
+    const bool session = std::getenv("DREAMBOUND_SESSION_MODS") != nullptr;
+    for (const auto& root : session ? kNone : RuntimeConfigFile::OverlayRoots()) {
         // A relative overlay root resolves against the config file that named
         // it, never against whatever working directory the process happened
         // to be started in.
