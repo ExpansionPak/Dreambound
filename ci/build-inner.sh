@@ -94,6 +94,9 @@ pack() {
     cp "$exe" "$d/bin/KirbyRecomp${exe##*WiiCompiled}"
     cp -r "$ASSETS/bin-extras/." "$d/bin/"
     cp "$launcher" recomplauncher.json "$d/"
+    mkdir "$d/stock-mods"
+    cp ci/stock-mods.toml "$d/stock-mods/index.toml"
+    awk -F'"' '/^asset/{print $2}' ci/stock-mods.toml | while read -r zip; do cp "$CACHE/stock-mods/$zip" "$d/stock-mods/"; done
     for f in "$@"; do cp "$f" "$d/bin/"; done
     "$mingw/bin/llvm-strip" "$d/bin/KirbyRecomp"* "$d/$(basename "$launcher")"
     echo "$BUILD_SHA" > "$d/bin/build.txt"

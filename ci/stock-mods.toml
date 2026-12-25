@@ -1,0 +1,41 @@
+# the stock mods that go in our downloads, index.toml of https://github.com/ExpansionPak/Dreambound-mods/releases/tag/mods
+# for newer ones copy it from there again and add new mods to the settings in recomplauncher.json
+[[mod]]
+id = "dreamkit"
+name = "Dreamkit"
+version = "0.1.1"
+description = "Modding API for Dreambound: heroes, actions, abilities, health, input, maps and warps for other mods."
+asset = "dreamkit-0.1.1.zip"
+sha256 = "d35d9057b1b678d7d5c4903a3c5bda2c52b56be16366820a51ed98edd44fb205"
+
+[[mod]]
+id = "kirby-hd"
+name = "HD Character Textures"
+version = "1.2.2"
+description = "Remastered character textures. Credit to cast for making the textures!"
+asset = "kirby-hd-1.2.2.zip"
+sha256 = "3129b9c73a4a220b406bc5cc3d8e8cdd4e64edbfe76320b8a361d884fb2356a9"
+
+[[mod]]
+id = "netplay"
+name = "Netplay"
+version = "0.3.2"
+description = "Play Dreambound online with up to 4 friends!"
+asset = "netplay-0.3.2.zip"
+sha256 = "ae879ec6b87faab7cbc98eb0761a8f20f7b048b995841912f88a097506886fc5"
+
+[[mod]]
+id = "rich-presence"
+name = "Rich Presence"
+version = "0.1.0"
+description = "Discord rich presence with the current level and online players. Needs Dreamkit."
+asset = "rich-presence-0.1.0.zip"
+sha256 = "6fd8c76e98df5be6647467d05ffdc21e122def3fcdd68c494dc4ea016b49d176"
+
+[[mod]]
+id = "skip-strap"
+name = "Skip Strap Screen"
+version = "0.1.1"
+description = "Skip the wrist strap screen at boot"
+asset = "skip-strap-0.1.1.zip"
+sha256 = "9925ca05802bf7cab5f3810dd48a1411d2a0d4d571c771890c8300bf41c487d5"

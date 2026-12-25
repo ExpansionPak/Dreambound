@@ -170,6 +170,46 @@
         { "label": "On", "set": { "video/debug_options": "true" } }
       ],
       "defaults": { "video/debug_options": "false" }
+    },
+    {
+      "id": "mod_netplay", "label": "Netplay", "group": "Mods", "in": "args",
+      "help": "Play online with up to 4 players. In a match everyone gets the host's mods.",
+      "choices": [
+        { "label": "On", "args": [] },
+        { "label": "Off", "args": ["--without-mod=netplay"] }
+      ]
+    },
+    {
+      "id": "mod_dreamkit", "label": "Dreamkit", "group": "Mods", "in": "args",
+      "help": "Other mods may need it. Rich Presence does.",
+      "choices": [
+        { "label": "On", "args": [] },
+        { "label": "Off", "args": ["--without-mod=dreamkit"] }
+      ]
+    },
+    {
+      "id": "mod_rich_presence", "label": "Rich Presence", "group": "Mods", "in": "args",
+      "help": "Your level and online players on Discord. Needs Dreamkit.",
+      "choices": [
+        { "label": "On", "args": [] },
+        { "label": "Off", "args": ["--without-mod=rich-presence"] }
+      ]
+    },
+    {
+      "id": "mod_skip_strap", "label": "Skip Strap Screen", "group": "Mods", "in": "args",
+      "help": "Skips the wrist strap screen when the game starts.",
+      "choices": [
+        { "label": "On", "args": [] },
+        { "label": "Off", "args": ["--without-mod=skip-strap"] }
+      ]
+    },
+    {
+      "id": "mod_kirby_hd", "label": "HD Character Textures", "group": "Mods", "in": "args",
+      "help": "Sharper character textures, by Cast.",
+      "choices": [
+        { "label": "On", "args": [] },
+        { "label": "Off", "args": ["--without-mod=kirby-hd"] }
+      ]
     }
   ]
 }
