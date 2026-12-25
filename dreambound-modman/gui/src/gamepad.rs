@@ -26,6 +26,10 @@ pub struct State {
 
 impl State {
     pub fn held(&self, native: u32) -> bool {
+        if let Some((axis, negative)) = modman_core::pad::axis_of(native) {
+            let v = self.axes.get(axis).copied().unwrap_or(0.0);
+            return if negative { v < -0.5 } else { v > 0.5 };
+        }
         native < 32 && self.buttons & (1 << native) != 0
     }
 
@@ -210,6 +214,22 @@ fn run(tx: mpsc::UnboundedSender<Event>) {
 pub fn button_name(native: u32, face: &[String; 4]) -> String {
     use modman_core::pad::{NATIVE_DISABLED, NATIVE_INVALID};
     let face_name = |i: usize, fallback: &str| if face[i].is_empty() { fallback.to_string() } else { face[i].clone() };
+    if let Some((axis, negative)) = modman_core::pad::axis_of(native) {
+        let name = match (axis, negative) {
+            (0, true) => "Left stick left",
+            (0, false) => "Left stick right",
+            (1, true) => "Left stick up",
+            (1, false) => "Left stick down",
+            (2, true) => "Right stick left",
+            (2, false) => "Right stick right",
+            (3, true) => "Right stick up",
+            (3, false) => "Right stick down",
+            (4, _) => "LT",
+            (5, _) => "RT",
+            _ => "Unknown",
+        };
+        return name.into();
+    }
     match native {
         0 => face_name(0, "Bottom button"),
         1 => face_name(1, "Right button"),

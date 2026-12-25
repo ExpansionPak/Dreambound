@@ -121,7 +121,7 @@ impl App {
             pointed: 0,
             mods: None,
             updates: None,
-            controls: controls::Controls::new(PathBuf::new()),
+            controls: controls::Controls::new(Install::new("")),
             now: Instant::now(),
             status: String::new(),
             settings_error: String::new(),
@@ -140,7 +140,7 @@ impl App {
     fn set_install(&mut self, install: Install) {
         self.mods = Some(mods::Mods::new(Paths::for_install(&install)));
         self.updates = Some(updates::Updates::new(install.clone()));
-        self.controls.set_user_data(install.user_data());
+        self.controls.set_install(install.clone());
         self.music = install.config_bool("launcher", "music").unwrap_or(true);
         self.install = Some(install);
     }

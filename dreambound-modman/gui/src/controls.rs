@@ -3,7 +3,8 @@ use crate::pads;
 use crate::skin::{self, Tone, at, boxed, pop, skip};
 use iced::widget::{button, column, container, row, rule, scrollable, space, stack};
 use iced::{Center, Color, Element, Fill, Theme};
-use modman_core::pad::{self, NATIVE_INVALID, PAD_L, PAD_R, Profile, profile_path};
+use modman_core::install::Install;
+use modman_core::pad::{self, LEFT_TRIGGER, PAD_L, PAD_R, Profile, RIGHT_TRIGGER, profile_path};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -31,10 +32,11 @@ pub enum Msg {
     Capture(u32),
     Cancel,
     Reset,
+    Clear,
 }
 
 pub struct Controls {
-    user_data: PathBuf,
+    install: Install,
     devices: Vec<Device>,
     live: HashMap<u32, State>,
     selected: Option<u32>,
@@ -48,9 +50,9 @@ pub struct Controls {
 }
 
 impl Controls {
-    pub fn new(user_data: PathBuf) -> Self {
+    pub fn new(install: Install) -> Self {
         Self {
-            user_data,
+            install,
             devices: Vec::new(),
             live: HashMap::new(),
             selected: None,
@@ -64,8 +66,8 @@ impl Controls {
         }
     }
 
-    pub fn set_user_data(&mut self, user_data: PathBuf) {
-        self.user_data = user_data;
+    pub fn set_install(&mut self, install: Install) {
+        self.install = install;
         self.load();
     }
 
@@ -74,14 +76,14 @@ impl Controls {
     }
 
     fn path(&self) -> Option<PathBuf> {
-        self.device().map(|d| profile_path(&self.user_data, &d.name, d.vid, d.pid))
+        self.device().map(|d| profile_path(&self.install.user_data(), &d.name, d.vid, d.pid))
     }
 
     fn load(&mut self) {
         self.capture = None;
         self.profile = None;
         let Some(d) = self.device().cloned() else { return };
-        let path = profile_path(&self.user_data, &d.name, d.vid, d.pid);
+        let path = profile_path(&self.install.user_data(), &d.name, d.vid, d.pid);
         self.profile = if path.is_file() {
             match Profile::load(&path) {
                 Ok(p) => Some(p),
@@ -101,6 +103,13 @@ impl Controls {
             Ok(()) => "Saved.".into(),
             Err(e) => format!("Couldn't save: {e:#}"),
         };
+    }
+
+    fn bind(&mut self, native: u32, now: Instant) {
+        let (Some(p), Some(target)) = (self.profile.as_mut(), self.capture.take()) else { return };
+        p.bind(target, native);
+        self.flash = Some((target, now));
+        self.save();
     }
 
     pub fn update(&mut self, msg: Msg, now: Instant) {
@@ -135,25 +144,23 @@ impl Controls {
                 }
             }
             Msg::Pad(gamepad::Event::State(id, state)) => {
-                self.live.insert(id, state);
+                let before = self.live.insert(id, state).unwrap_or_default();
+                if self.selected == Some(id) && self.capture.is_some() {
+                    // has to be pulled after Change, a held one doesn't count
+                    if let Some(t) = [LEFT_TRIGGER, RIGHT_TRIGGER].into_iter().find(|&t| state.held(t) && !before.held(t)) {
+                        self.bind(t, now);
+                    }
+                }
             }
             Msg::Pad(gamepad::Event::Failed(e)) => self.failed = Some(e),
             Msg::Pad(gamepad::Event::Button(id, native)) => {
                 if self.selected != Some(id) {
                     return;
                 }
-                let Some(p) = self.profile.as_mut() else { return };
-                match self.capture.take() {
-                    Some(target) => {
-                        let old = p.native(target);
-                        if let Some(&(_, other)) = ROWS.iter().find(|(_, pb)| *pb != target && p.native(*pb) == native) {
-                            p.set(other, old);
-                        }
-                        p.set(target, native);
-                        self.flash = Some((target, now));
-                        self.save();
-                    }
+                match self.capture {
+                    Some(_) => self.bind(native, now),
                     None => {
+                        let Some(p) = self.profile.as_ref() else { return };
                         if let Some(&(_, pb)) = ROWS.iter().find(|(_, pb)| p.native(*pb) == native) {
                             self.flash = Some((pb, now));
                         }
@@ -176,6 +183,20 @@ impl Controls {
                     self.profile = Some(Profile::new(d.kind));
                     self.capture = None;
                     self.save();
+                }
+            }
+            Msg::Clear => {
+                let Some(d) = self.device() else { return };
+                let fresh = Profile::new(d.kind);
+                self.capture = None;
+                if let Err(e) = self.install.drop_controller_mappings() {
+                    self.status = format!("Couldn't clear: {e:#}");
+                    return;
+                }
+                self.profile.get_or_insert(fresh).clear();
+                self.save();
+                if self.status == "Saved." {
+                    self.status = "Cleared. Press Change on each one to map it.".into();
                 }
             }
         }
@@ -244,12 +265,7 @@ impl Controls {
         let (title, body): (Element<'_, crate::Message>, Element<'_, crate::Message>) = match (self.device(), self.profile.as_ref()) {
             (Some(d), Some(p)) => {
                 let bound_of = |pb: u32| {
-                    let native = p.native(pb);
-                    match (pb, native) {
-                        (PAD_L, NATIVE_INVALID) => "LT".to_string(),
-                        (PAD_R, NATIVE_INVALID) => "RT".to_string(),
-                        _ => gamepad::button_name(native, &d.face),
-                    }
+                    gamepad::button_name(p.effective(pb), &d.face)
                 };
                 let row_for = |label: &'static str, glyph: &'static str, pb: u32, compact: bool| -> Element<'_, crate::Message> {
                     let waiting = self.capture == Some(pb);
@@ -272,12 +288,8 @@ impl Controls {
                         .filter(|(f, _)| *f == pb)
                         .map(|(_, at)| 1.0 - (now.duration_since(at).as_secs_f32() / FLASH.as_secs_f32()).min(1.0))
                         .unwrap_or(0.0);
-                    // stays lit while the button is held; LT and RT are triggers unless they're rebound
-                    let held = match (pb, p.native(pb)) {
-                        (PAD_L, NATIVE_INVALID) => live.trigger(0) > 0.5,
-                        (PAD_R, NATIVE_INVALID) => live.trigger(1) > 0.5,
-                        (_, native) => live.held(native),
-                    };
+                    // stays lit while the button is held
+                    let held = live.held(p.effective(pb));
                     let glow = if held { 1.0 } else { glow };
                     let mark: Element<'_, crate::Message> = if glyph.is_empty() {
                         space().width(26).into()
@@ -335,6 +347,7 @@ impl Controls {
         layers.push(skin::foot(
             row![
                 skin::small("Reset to default", Tone::Red, self.device().map(|_| msg(Msg::Reset))),
+                skin::small("Clear Mappings", Tone::Red, self.profile.as_ref().map(|_| msg(Msg::Clear))),
                 skip(if self.status.is_empty() { "Changes apply the next time the game starts." } else { self.status.as_str() }, 15.0, skin::BROWN),
             ]
             .spacing(10)

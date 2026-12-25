@@ -156,6 +156,21 @@ impl Install {
         })
     }
 
+    /// the in-game menu keeps its mappings here and they win over the controller's own file
+    pub fn drop_controller_mappings(&self) -> Result<()> {
+        if !self.config_path().is_file() {
+            return Ok(());
+        }
+        self.edit_config(|doc| {
+            if let Some(t) = doc.get_mut("controller").and_then(|c| c.as_table_like_mut()) {
+                let keys: Vec<String> = t.iter().map(|(k, _)| k.to_string()).filter(|k| is_mapping(k)).collect();
+                for k in keys {
+                    t.remove(&k);
+                }
+            }
+        })
+    }
+
     pub fn launcher_value(&self, key: &str) -> Option<String> {
         let text = fs::read_to_string(self.config_path()).ok()?;
         let doc: toml_edit::DocumentMut = text.parse().ok()?;
@@ -189,6 +204,15 @@ impl Install {
         fs::rename(&tmp, &path)?;
         Ok(())
     }
+}
+
+fn is_mapping(key: &str) -> bool {
+    const BUTTONS: [&str; 12] = ["a", "b", "x", "y", "start", "z", "l", "r", "up", "down", "left", "right"];
+    let button = match key.rsplit_once('_') {
+        Some((b, "1" | "2" | "3" | "4")) => b,
+        _ => key,
+    };
+    key.starts_with("expr_") || BUTTONS.contains(&button)
 }
 
 fn normalize(path: &Path) -> PathBuf {
@@ -599,5 +623,23 @@ pub fn human_size(bytes: u64) -> String {
         format!("{:.0} MB", b / 1e6)
     } else {
         format!("{:.0} KB", b / 1e3)
+    }
+}
+
+#[cfg(test)]
+mod mapping_tests {
+    use super::*;
+
+    #[test]
+    fn only_mappings_go() {
+        let root = std::env::temp_dir().join(format!("db-map-{}", std::process::id()));
+        let i = Install::new(&root);
+        fs::create_dir_all(i.user_data()).unwrap();
+        let keep = "[paths]\ndvd_root = \"x\"\n\n[controller]\nrumble = true\nsteam_input_override = true\n";
+        fs::write(i.config_path(), format!("{keep}a = \"south\"\nleft_4 = \"west\"\nexpr_1_a = \"x\"\n")).unwrap();
+        i.drop_controller_mappings().unwrap();
+        let left = fs::read_to_string(i.config_path()).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(left, keep);
     }
 }

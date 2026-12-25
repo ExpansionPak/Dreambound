@@ -18,6 +18,15 @@ pub const PAD_START: u32 = 0x1000;
 pub const NATIVE_INVALID: u32 = 0xFFFF_FFFF;
 pub const NATIVE_DISABLED: u32 = 0xFFFF_FFFE;
 
+// same encoding as PADEncodeAxisButton, 50% threshold
+pub const LEFT_TRIGGER: u32 = 0x1_3204;
+pub const RIGHT_TRIGGER: u32 = 0x1_3205;
+
+/// axis and direction of a stick or trigger mapping
+pub fn axis_of(native: u32) -> Option<(usize, bool)> {
+    (native & 0xFFFF_0000 == 0x1_0000).then_some(((native & 0x7F) as usize, native & 0x80 != 0))
+}
+
 pub mod sdl {
     pub const SOUTH: u32 = 0;
     pub const EAST: u32 = 1;
@@ -156,6 +165,49 @@ impl Profile {
         }
     }
 
+    /// what really presses it: L and R left unset are the triggers
+    pub fn effective(&self, pad: u32) -> u32 {
+        match (pad, self.native(pad)) {
+            (PAD_L, NATIVE_INVALID) => LEFT_TRIGGER,
+            (PAD_R, NATIVE_INVALID) => RIGHT_TRIGGER,
+            (_, native) => native,
+        }
+    }
+
+    pub fn is_bound_to(&self, pad: u32, native: u32) -> bool {
+        let bound = self.effective(pad);
+        // thresholds can differ
+        bound == native || axis_of(bound).is_some_and(|a| axis_of(native) == Some(a))
+    }
+
+    /// map one button, whatever had it before gets the old one
+    pub fn bind(&mut self, target: u32, native: u32) {
+        let old = self.effective(target);
+        let other = (0..BUTTON_COUNT)
+            .map(|i| self.u32_at(BUTTONS_AT + i * 8 + 4))
+            .find(|&pb| pb != target && pb != PAD_Z && self.is_bound_to(pb, native));
+        if let Some(other) = other {
+            self.put(other, old);
+        }
+        self.put(target, native);
+    }
+
+    fn put(&mut self, pad: u32, native: u32) {
+        // unset keeps the trigger analog
+        let native = match (pad, native) {
+            (PAD_L, LEFT_TRIGGER) | (PAD_R, RIGHT_TRIGGER) => NATIVE_INVALID,
+            _ => native,
+        };
+        self.set(pad, native);
+    }
+
+    pub fn clear(&mut self) {
+        for i in 0..BUTTON_COUNT {
+            let at = BUTTONS_AT + i * 8;
+            self.bytes[at..at + 4].copy_from_slice(&NATIVE_DISABLED.to_le_bytes());
+        }
+    }
+
     pub fn set_all(&mut self, buttons: [(u32, u32); BUTTON_COUNT]) {
         for (i, (native, pad)) in buttons.iter().enumerate() {
             let at = BUTTONS_AT + i * 8;
@@ -182,6 +234,25 @@ mod tests {
         assert_eq!(real.len(), ours.bytes.len());
         assert_eq!(&real[..AXES_AT], &ours.bytes[..AXES_AT], "header + buttons");
         assert_eq!(&real[AXES_AT..], &ours.bytes[AXES_AT..], "axes + rumble");
+    }
+
+    #[test]
+    fn map_from_scratch() {
+        let mut p = Profile::new(Kind::Xbox);
+        let axes = p.bytes[AXES_AT..].to_vec();
+        p.clear();
+        for (_, pb) in default_buttons(Kind::Xbox) {
+            assert_eq!(p.effective(pb), NATIVE_DISABLED);
+        }
+        assert_eq!(&p.bytes[AXES_AT..], &axes[..], "sticks stay");
+        p.bind(PAD_L, LEFT_TRIGGER);
+        assert_eq!(p.native(PAD_L), NATIVE_INVALID);
+        // trigger moves over, L goes back to nothing
+        p.bind(PAD_A, LEFT_TRIGGER);
+        assert_eq!((p.native(PAD_A), p.native(PAD_L)), (LEFT_TRIGGER, NATIVE_DISABLED));
+        p.bind(PAD_B, sdl::SOUTH);
+        p.bind(PAD_A, sdl::SOUTH);
+        assert_eq!((p.native(PAD_A), p.native(PAD_B)), (sdl::SOUTH, LEFT_TRIGGER));
     }
 
     #[test]

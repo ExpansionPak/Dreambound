@@ -684,6 +684,8 @@ int ExpressionResizeCallback(ImGuiInputTextCallbackData* data) {
     return 0;
 }
 
+bool g_reloadExpressions = true;
+
 void DrawExpressionSettings() {
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 440.0f);
     ImGui::TextDisabled(
@@ -696,16 +698,15 @@ void DrawExpressionSettings() {
     static std::array<std::string, InputBindings::kControls.size()> buffers;
     static std::string importStatus;
     static int loadedPort = -1;
-    static bool reloadBuffers = true;
     const auto port = static_cast<uint32_t>(g_controllerPort);
 
-    if (loadedPort != g_controllerPort || reloadBuffers) {
+    if (loadedPort != g_controllerPort || g_reloadExpressions) {
         for (size_t i = 0; i < buffers.size(); ++i) {
             buffers[i] = InputBindings::GetExpression(port, i);
         }
         errors.fill(std::string());
         loadedPort = g_controllerPort;
-        reloadBuffers = false;
+        g_reloadExpressions = false;
     }
 
     if (ImGui::Button("Import from Dolphin")) {
@@ -717,7 +718,7 @@ void DrawExpressionSettings() {
         } else {
             importStatus = summary;
             errors.fill(std::string());
-            reloadBuffers = true;
+            g_reloadExpressions = true;
         }
     }
     if (ImGui::IsItemHovered()) {
@@ -835,6 +836,26 @@ void DrawGamepadMapping(uint32_t port) {
     ImGui::SameLine();
     if (ImGui::SmallButton("PlayStation")) {
         applyPreset(kPlayStationPreset);
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Clear Mappings")) {
+        // disabled, not invalid: invalid still lets the triggers through as L/R
+        for (size_t i = 0; i < kControllerButtons.size(); ++i) {
+            PADSetButtonMapping(port, PADButtonMapping{PAD_NATIVE_BUTTON_DISABLED, kControllerButtons[i].padButton});
+            PADSetAltButtonMapping(port, PADButtonMapping{PAD_NATIVE_BUTTON_INVALID, kControllerButtons[i].padButton});
+            RuntimeConfigFile::SetPortControllerButton(port, i, NativeBindingConfig(PAD_NATIVE_BUTTON_DISABLED));
+        }
+        for (size_t i = 0; i < InputBindings::kControls.size(); ++i) {
+            std::string error;
+            if (!InputBindings::GetExpression(port, i).empty()) InputBindings::SetExpression(port, i, "", error);
+        }
+        g_reloadExpressions = true;
+        altRowExpanded.fill(false);
+        PADSerializeMappings();
+        mappings = PADGetButtonMappings(port, &mappingCount);
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Unmaps every button and removes this player's Dolphin expressions.");
     }
 
     ImGui::TextDisabled("Click a binding, then press the input to use. Triggers: LT/L2, RT/R2.");
