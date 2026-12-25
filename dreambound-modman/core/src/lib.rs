@@ -666,6 +666,37 @@ WC_MOD_EXPORT int wc_mod_init(const WcModApi* a, const WcModInfo* info) {{
     )
 }
 
+// what the game's own startup check wants and this cpu doesn't have, same list as host_cpu_baseline.cpp
+pub fn missing_cpu_features() -> Vec<&'static str> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        // the avx ones also need the os to have avx turned on
+        macro_rules! missing {
+            ($($name:literal => $feature:tt),* $(,)?) => {
+                [$(($name, std::arch::is_x86_feature_detected!($feature))),*].into_iter().filter(|(_, has)| !has).map(|(name, _)| name).collect()
+            };
+        }
+        missing!(
+            "SSE3" => "sse3",
+            "SSSE3" => "ssse3",
+            "CMPXCHG16B" => "cmpxchg16b",
+            "SSE4.1" => "sse4.1",
+            "SSE4.2" => "sse4.2",
+            "POPCNT" => "popcnt",
+            "FMA" => "fma",
+            "MOVBE" => "movbe",
+            "AVX" => "avx",
+            "F16C" => "f16c",
+            "BMI1" => "bmi1",
+            "AVX2" => "avx2",
+            "BMI2" => "bmi2",
+            "LZCNT" => "lzcnt",
+        )
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    Vec::new()
+}
+
 #[cfg(test)]
 mod online_name_tests {
     use super::*;

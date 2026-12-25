@@ -298,7 +298,7 @@ fn notes(a: &Available) -> Element<'static, crate::Message> {
 }
 
 // a pause-menu style window in the middle of a dimmed launcher
-fn dialog(title: &'static str, tall: bool, body: Element<'static, crate::Message>) -> Element<'static, crate::Message> {
+pub fn dialog(title: &'static str, tall: bool, body: Element<'static, crate::Message>) -> Element<'static, crate::Message> {
     // release notes need the taller window; everything else is a few lines
     let (panel, h) = if tall { (&skin::PANEL_UPDATE, 384.0) } else { (&skin::PANEL_DIALOG, 320.0) };
     let (x, y, w) = (360.0, (skin::HEIGHT - h) / 2.0, 560.0);

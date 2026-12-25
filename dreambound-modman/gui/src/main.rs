@@ -104,6 +104,8 @@ struct App {
     online_name: Option<String>,
     game: Option<Child>,
     game_checked: Instant,
+    // not empty: the game can't run on this cpu
+    missing_cpu: Vec<&'static str>,
 }
 
 impl App {
@@ -134,6 +136,7 @@ impl App {
             online_name: None,
             game: None,
             game_checked: Instant::now(),
+            missing_cpu: modman_core::missing_cpu_features(),
         };
         if let Some(i) = found {
             app.set_install(i);
@@ -356,6 +359,14 @@ impl App {
     }
 
     fn view(&self) -> Element<'_, Message> {
+        // before setup, nobody should pick a disc and wait for a game that can't start
+        if !self.missing_cpu.is_empty() {
+            let main = match &self.wizard {
+                Some(w) => w.view(self.now),
+                None => self.home(),
+            };
+            return stack![main, self.cpu_warning()].into();
+        }
         if let Some(w) = &self.wizard {
             return w.view(self.now);
         }
@@ -378,6 +389,26 @@ impl App {
             Some(modal) => stack![main, modal].into(),
             None => main,
         }
+    }
+
+    fn cpu_warning(&self) -> Element<'static, Message> {
+        updates::dialog(
+            "Unsupported processor",
+            false,
+            column![
+                skip("Dreambound can't run on this computer's processor.", 16.0, skin::RED),
+                skip(
+                    "It needs one with AVX2 (x86-64-v3): Intel Core 4th gen (2013) or newer, or AMD Ryzen. \
+                     Some Pentium and Celeron chips don't have it, even newer ones.",
+                    15.0,
+                    skin::BROWN
+                ),
+                skip(format!("Missing here: {}", self.missing_cpu.join(", ")), 13.0, skin::MUTED),
+                container(skin::small("Quit", Tone::Gold, Some(Message::Quit))).center_x(Fill),
+            ]
+            .spacing(14)
+            .into(),
+        )
     }
 
     // home: the file-select style menu rows plus the game info window
