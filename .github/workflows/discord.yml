@@ -1,0 +1,17 @@
+name: discord
+
+# pushes for the discord channel, the repo webhook can't leave out force pushes
+on: push
+
+permissions: {}
+
+jobs:
+  push:
+    if: ${{ !github.event.forced }}
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          URL: ${{ secrets.DISCORD_WEBHOOK }}
+        run: |
+          curl -fsS --retry 3 -H "Content-Type: application/json" -H "X-GitHub-Event: push" \
+            --data-binary "@$GITHUB_EVENT_PATH" "$URL/github"
