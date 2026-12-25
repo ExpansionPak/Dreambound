@@ -2,6 +2,7 @@
 
 pub mod install;
 pub mod pad;
+pub mod prepare;
 pub mod remote;
 pub mod signed;
 pub mod trusted;

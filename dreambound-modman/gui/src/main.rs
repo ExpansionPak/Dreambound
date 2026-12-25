@@ -2,6 +2,7 @@
 
 mod controls;
 mod gamepad;
+mod headless;
 mod music;
 mod pads;
 mod mods;
@@ -27,13 +28,25 @@ fn main() -> iced::Result {
         unsafe { std::env::set_var("WGPU_BACKEND", "vulkan,dx12,metal") };
     }
     let mut install_arg = None;
+    let (mut prepare, mut play, mut image) = (false, false, None);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        if arg == "--install" {
-            install_arg = args.next().map(PathBuf::from);
+        match arg.as_str() {
+            "--install" => install_arg = args.next().map(PathBuf::from),
+            // for launchers: set up the disc or start the game, without our window
+            "--prepare" => prepare = true,
+            "--play" => play = true,
+            "--game" => image = args.next().map(PathBuf::from),
+            a => image = a.strip_prefix("--game=").map(PathBuf::from).or(image),
         }
     }
     let found = install::find_install(install_arg);
+    if prepare {
+        std::process::exit(headless::prepare(found.as_ref(), image.as_deref()));
+    }
+    if play {
+        std::process::exit(headless::play(found.as_ref()));
+    }
     let mut app = iced::application(move || App::boot(found.clone()), App::update, App::view)
         .title("Dreambound")
         .theme(|_: &App| skin::theme())
