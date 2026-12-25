@@ -7,8 +7,10 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
-// written last, says which image the files are from
+// written last, says which image the files are from and how they were unpacked
 const STAMP: &str = "copy.txt";
+// raise it when unpacking changes, everyone's disc is unpacked again then
+const UNPACK_VERSION: u32 = 1;
 const STAGING: &str = ".unpacking";
 const LOCK: &str = ".lock";
 
@@ -27,13 +29,30 @@ impl std::error::Error for WrongDisc {}
 fn stamp(image: &Path) -> Option<String> {
     let meta = fs::metadata(image).ok()?;
     let time = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs();
-    Some(format!("{} {time}\n", meta.len()))
+    Some(format!("version {UNPACK_VERSION}\n{} {time}\n", meta.len()))
 }
 
-// without an image the files we have are fine
+// without an image the files we have are fine, when they were unpacked the way we do it now
 fn is_current(out: &Path, image: Option<&Path>) -> bool {
     let Ok(have) = fs::read_to_string(out.join(STAMP)) else { return false };
-    is_data_dir(out) && image.and_then(stamp).is_none_or(|s| s == have)
+    let version = have.lines().next().and_then(|l| l.strip_prefix("version "));
+    is_data_dir(out) && version == Some(&UNPACK_VERSION.to_string()) && image.and_then(stamp).is_none_or(|s| s == have)
+}
+
+// the image to unpack, or why there is none. nothing has been touched yet
+fn find_image<'a>(out: &Path, image: Option<&'a Path>) -> Result<&'a Path> {
+    let why = if is_data_dir(out) {
+        "The disc has to be unpacked again for this version of Dreambound"
+    } else {
+        "The unpacked game is missing"
+    };
+    let Some(image) = image else { bail!("{why}. Pick your disc image again.") };
+    match fs::metadata(image) {
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            bail!("{why}, but the disc image is no longer at {}. Put it back or pick it again.", image.display())
+        }
+        _ => Ok(image),
+    }
 }
 
 // some drives have no file locks, that's no reason to stop
@@ -84,7 +103,7 @@ pub fn run(install: &Install, image: Option<&Path>, say: impl Fn(f32, &str)) -> 
         return Ok(false);
     }
 
-    let image = image.ok_or_else(|| anyhow!("The unpacked game is missing. Pick your disc image again."))?;
+    let image = find_image(&out, image)?;
     say(0.0, "Reading your disc");
     if let Err(e) = inspect_disc(image) {
         return Err(match read_error(image) {
@@ -191,11 +210,36 @@ mod tests {
         unpacked(&install, None);
         assert!(run(&install, None, |_, _| {}).is_err());
         // another file, and not a disc: what's there stays
-        fs::write(install.default_data_dir().join(STAMP), "1 1\n").unwrap();
+        fs::write(install.default_data_dir().join(STAMP), format!("version {UNPACK_VERSION}\n1 1\n")).unwrap();
         let image = root.join("other.iso");
         fs::write(&image, b"not a disc").unwrap();
         assert!(run(&install, Some(&image), |_, _| {}).unwrap_err().is::<WrongDisc>());
         assert!(is_data_dir(&install.default_data_dir()));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    // from before there was a version, and from an older one
+    #[test]
+    fn unpacked_another_way() {
+        let root = folder("version");
+        let install = Install::new(&root);
+        let image = root.join("disc.iso");
+        fs::write(&image, b"disc").unwrap();
+        let now = stamp(&image).unwrap();
+        let out = install.default_data_dir();
+        for old in [now.lines().nth(1).unwrap().to_string() + "\n", now.replace(&format!("version {UNPACK_VERSION}"), "version 0")] {
+            unpacked(&install, Some(&old));
+            fs::write(out.join("files/old.txt"), b"old").unwrap();
+            fs::write(&image, b"disc").unwrap();
+            // it wants to unpack, this one just isn't a disc
+            assert!(run(&install, Some(&image), |_, _| {}).unwrap_err().is::<WrongDisc>());
+            fs::remove_file(&image).unwrap();
+            let gone = run(&install, Some(&image), |_, _| {}).unwrap_err();
+            assert!(!gone.is::<WrongDisc>() && gone.to_string().contains("no longer at"), "{gone}");
+            assert!(run(&install, None, |_, _| {}).unwrap_err().to_string().contains("unpacked again"));
+            assert_eq!(fs::read_to_string(out.join(STAMP)).unwrap(), old);
+            assert!(out.join("files/old.txt").is_file());
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -237,7 +281,7 @@ mod tests {
     fn one_at_a_time() {
         let root = folder("lock");
         let install = Install::new(&root);
-        unpacked(&install, Some("1 1\n"));
+        unpacked(&install, Some(&format!("version {UNPACK_VERSION}\n1 1\n")));
         let lock = fs::File::create(root.join("game").join(LOCK)).unwrap();
         lock.lock().unwrap();
         assert!(run(&install, None, |_, _| {}).is_err());
