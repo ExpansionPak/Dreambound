@@ -533,6 +533,8 @@ std::vector<Mod> ActiveMods(const fs::path& dir, const std::string& game) {
         return {};
     }
 
+    // Dreambound --play --without-mod=<id>, comma separated
+    const auto without = IdList(std::getenv("DREAMBOUND_WITHOUT_MODS"));
     std::vector<std::string> enabledIds;
     std::vector<std::string> listedIds;
     try {
@@ -544,7 +546,9 @@ std::vector<Mod> ActiveMods(const fs::path& dir, const std::string& game) {
                     continue;
                 }
                 listedIds.push_back(id);
-                if (toml::find_or<bool>(entry, "enabled", false)) {
+                if (std::find(without.begin(), without.end(), id) != without.end()) {
+                    RT_LOGF(RT_TAG_MOD, "%s: left out for this start\n", id.c_str());
+                } else if (toml::find_or<bool>(entry, "enabled", false)) {
                     enabledIds.push_back(id);
                 }
             }

@@ -40,11 +40,16 @@ pub fn prepare(install: Option<&Install>, image: Option<&Path>) -> i32 {
 }
 
 /// starts the game and stays until it closes, also through an online match, returns its exit code
-pub fn play(install: Option<&Install>) -> i32 {
+/// without: mods to leave out this time, modlist.toml stays as it is
+pub fn play(install: Option<&Install>, without: &[String]) -> i32 {
     let Some(install) = install.filter(|i| i.disc_ready()) else {
         line("The disc isn't set up yet.");
         return NOT_SET_UP;
     };
+    if !without.is_empty() {
+        // the game reads it, and a match gets it from the game. nothing else runs yet
+        unsafe { std::env::set_var("DREAMBOUND_WITHOUT_MODS", without.join(",")) };
+    }
     let paths = Paths::for_install(install);
     modman_core::session::play(&paths).unwrap_or_else(|e| {
         line(&format!("Couldn't start the game: {e:#}"));
