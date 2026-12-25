@@ -155,7 +155,10 @@ impl App {
     fn tick_music(&mut self) {
         if self.game.is_some() && self.game_checked.elapsed() > Duration::from_millis(500) {
             self.game_checked = Instant::now();
-            if self.game.as_mut().is_some_and(|g| !matches!(g.try_wait(), Ok(None))) {
+            let ours = self.game.as_mut().is_some_and(|g| matches!(g.try_wait(), Ok(None)));
+            // an online match runs in a new process
+            let restarted = || self.install.as_ref().is_some_and(|i| modman_core::game_running(&Paths::for_install(i)));
+            if !ours && !restarted() {
                 self.game = None;
             }
         }

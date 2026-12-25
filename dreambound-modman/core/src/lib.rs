@@ -255,6 +255,25 @@ pub fn launch_child(paths: &Paths) -> Result<std::process::Child> {
     Ok(std::process::Command::new(exe).current_dir(dir).spawn()?)
 }
 
+/// any copy of the game, netplay restarts it as a new process
+pub fn game_running(paths: &Paths) -> bool {
+    paths.game_exe.as_deref().is_some_and(exe_running)
+}
+
+#[cfg(windows)]
+fn exe_running(exe: &Path) -> bool {
+    // windows won't open a running exe for writing
+    const SHARING_VIOLATION: i32 = 32;
+    std::fs::OpenOptions::new().write(true).open(exe).is_err_and(|e| e.raw_os_error() == Some(SHARING_VIOLATION))
+}
+
+#[cfg(not(windows))]
+fn exe_running(exe: &Path) -> bool {
+    let Ok(exe) = exe.canonicalize() else { return false };
+    let Ok(all) = std::fs::read_dir("/proc") else { return false };
+    all.flatten().any(|p| std::fs::read_link(p.path().join("exe")).is_ok_and(|e| e == exe))
+}
+
 fn data_dir() -> PathBuf {
     if cfg!(windows)
         && let Some(local) = std::env::var_os("LOCALAPPDATA")
@@ -667,6 +686,26 @@ mod online_name_tests {
         fs::remove_file(&file).unwrap();
         set_online_name(&dir, &"x".repeat(40)).unwrap();
         assert_eq!(online_name(&dir).unwrap().len(), NAME_MAX);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // a second copy counts too, that's what a match is
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sees_a_restarted_game() {
+        let dir = std::env::temp_dir().join(format!("dreambound-running-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("KirbyRecomp");
+        fs::copy("/bin/sleep", &exe).unwrap();
+        assert!(!exe_running(&exe));
+        let start = || std::process::Command::new(&exe).arg("30").spawn().unwrap();
+        let (mut first, mut second) = (start(), start());
+        first.kill().unwrap();
+        first.wait().unwrap();
+        assert!(exe_running(&exe));
+        second.kill().unwrap();
+        second.wait().unwrap();
+        assert!(!exe_running(&exe));
         fs::remove_dir_all(&dir).unwrap();
     }
 }
