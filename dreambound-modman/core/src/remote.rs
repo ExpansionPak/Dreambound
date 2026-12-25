@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
+use ureq::ResponseExt;
 
 pub const STOCK_REPO: &str = "ExpansionPak/Dreambound-mods";
 const REPOS_FILE: &str = "repos.toml";
@@ -176,6 +177,30 @@ pub(crate) fn get(agent: &ureq::Agent, url: &str, accept: &str) -> ureq::Request
     }
 }
 
+// the github api allows 60 requests an hour per address
+pub(crate) fn limited(e: &ureq::Error) -> bool {
+    matches!(e, ureq::Error::StatusCode(403 | 429))
+}
+
+// plain links have no such limit, /latest redirects to the tag
+pub(crate) fn latest_tag(agent: &ureq::Agent, repo: &str) -> Result<String> {
+    let page = agent.get(format!("https://github.com/{repo}/releases/latest")).call().with_context(|| format!("can't reach {repo}"))?;
+    let tag = page.get_uri().path().split_once("/releases/tag/").map(|(_, tag)| tag.to_string());
+    tag.filter(|t| !t.is_empty()).ok_or_else(|| anyhow!("{repo} has no release yet"))
+}
+
+pub(crate) fn plain_link(repo: &str, tag: &str, file: &str) -> String {
+    format!("https://github.com/{repo}/releases/download/{tag}/{file}")
+}
+
+// file names off the release page, for repos without an index
+fn page_files(page: &str, repo: &str, tag: &str) -> Vec<String> {
+    let start = format!("href=\"/{repo}/releases/download/{tag}/").to_ascii_lowercase();
+    let lower = page.to_ascii_lowercase();
+    let names = lower.match_indices(&start).filter_map(|(at, _)| page[at + start.len()..].split('"').next());
+    names.filter(|n| !n.is_empty() && !n.contains('/')).map(str::to_string).collect()
+}
+
 fn version_parts(v: &str) -> Vec<u64> {
     v.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).filter_map(|p| p.parse().ok()).collect()
 }
@@ -199,20 +224,32 @@ fn parse_asset(name: &str) -> Option<(String, String)> {
 pub fn fetch(repo: &str, seen: &mut Seen, mods_dir: Option<&Path>) -> Result<Vec<Remote>> {
     let agent = agent();
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
-    let text = get(&agent, &url, "application/vnd.github+json")
-        .call()
-        .with_context(|| format!("can't reach {repo}"))?
-        .body_mut()
-        .read_to_string()?;
-    let release: Release = serde_json::from_str(&text).with_context(|| format!("bad release from {repo}"))?;
+    let mut plain = false;
+    let mut release: Release = match get(&agent, &url, "application/vnd.github+json").call() {
+        Ok(mut r) => serde_json::from_str(&r.body_mut().read_to_string()?).with_context(|| format!("bad release from {repo}"))?,
+        Err(e) if limited(&e) => {
+            plain = true;
+            let tag = latest_tag(&agent, repo)?;
+            let files = if official(repo) {
+                ["index.toml", "index.toml.sig", "signers.toml", "signers.toml.sig"].map(String::from).to_vec()
+            } else {
+                let page = agent.get(format!("https://github.com/{repo}/releases/expanded_assets/{tag}")).call();
+                page_files(&page.with_context(|| format!("can't reach {repo}"))?.body_mut().read_to_string()?, repo, &tag)
+            };
+            let assets = files.into_iter().map(|n| Asset { url: plain_link(repo, &tag, &n), name: n }).collect();
+            Release { tag_name: tag, name: None, assets }
+        }
+        Err(e) => return Err(e).with_context(|| format!("can't reach {repo}")),
+    };
     let tag_version = release.tag_name.strip_prefix('v').unwrap_or(&release.tag_name).to_string();
+    let tag = release.tag_name.clone();
     let remote = |id: Option<String>, name: String, version: String, description: String, asset: &Asset| Remote {
         repo: repo.to_string(),
         id,
         name,
         version,
         description,
-        tag: release.tag_name.clone(),
+        tag: tag.clone(),
         file: asset.name.clone(),
         asset: asset.url.clone(),
         sha256: None,
@@ -233,6 +270,10 @@ pub fn fetch(repo: &str, seen: &mut Seen, mods_dir: Option<&Path>) -> Result<Vec
             *seen = signed::check(signed::ROOT, &files, seen, signed::now()).with_context(|| repo.to_string())?.1;
         }
         let index: Index = toml::from_str(&text).with_context(|| format!("bad index.toml in {repo}"))?;
+        if plain {
+            let zips = index.mods.iter().filter(|e| !e.asset.contains(['/', '\\', '?', '#']));
+            release.assets.extend(zips.map(|e| Asset { name: e.asset.clone(), url: plain_link(repo, &tag, &e.asset) }));
+        }
         if let Some(dir) = mods_dir.filter(|_| official(repo)) {
             trusted::save(dir, &index.trusted)?;
         }
@@ -426,6 +467,13 @@ pub fn first_boot(mods_dir: &Path) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_off_the_release_page() {
+        let page = r#"<a href="/Some/Repo/releases/download/v1/cool-1.0.zip" class="x"> <a href="/some/repo/archive/v1.zip"> <a href="/some/repo/releases/download/v1/index.toml">"#;
+        assert_eq!(page_files(page, "some/repo", "v1"), ["cool-1.0.zip", "index.toml"]);
+        assert!(page_files(page, "some/repo", "v2").is_empty());
+    }
 
     #[test]
     fn checksum() {

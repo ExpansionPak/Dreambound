@@ -1,7 +1,7 @@
 // game + launcher updates from the main repo's releases
 
 use crate::install::{Install, LAUNCHER_EXE, Progress};
-use crate::remote::{agent, get};
+use crate::remote::{agent, get, latest_tag, limited, plain_link};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use std::fs;
@@ -75,6 +75,17 @@ impl std::fmt::Display for NotFound {
 
 impl std::error::Error for NotFound {}
 
+#[derive(Debug)]
+struct Limited;
+
+impl std::fmt::Display for Limited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("too many update checks from your internet, try again in an hour")
+    }
+}
+
+impl std::error::Error for Limited {}
+
 #[derive(Deserialize)]
 struct Release {
     tag_name: String,
@@ -132,6 +143,7 @@ fn api<T: for<'de> Deserialize<'de>>(agent: &ureq::Agent, path: &str) -> Result<
     let url = format!("https://api.github.com/repos/{RELEASE_REPO}/{path}");
     let text = get(agent, &url, "application/vnd.github+json").call().map_err(|e| match e {
         ureq::Error::StatusCode(404) => anyhow!(NotFound),
+        e if limited(&e) => anyhow!(Limited),
         e => anyhow!("can't reach the update server ({e})"),
     })?
         .body_mut()
@@ -173,10 +185,26 @@ fn pick(agent: &ureq::Agent, channel: Channel) -> Result<Release> {
     }
 }
 
+// newest stable without the api, only knows the tag
+fn plain_stable(agent: &ureq::Agent, zip: &str) -> Result<Release> {
+    let tag = latest_tag(agent, RELEASE_REPO)?;
+    let asset = |name: &str| Asset { name: name.into(), url: plain_link(RELEASE_REPO, &tag, name), size: 0 };
+    Ok(Release {
+        name: Some(format!("Dreambound {tag}")),
+        body: Some(format!("Release notes: https://github.com/{RELEASE_REPO}/releases/tag/{tag}")),
+        draft: false,
+        assets: vec![asset(zip), asset(BUILD_FILE)],
+        tag_name: tag,
+    })
+}
+
 pub fn check(install: &Install, channel: Channel) -> Result<Status> {
     let Some(want) = asset_name() else { bail!("updates aren't available for this platform") };
     let agent = agent();
-    let release = pick(&agent, channel)?;
+    let release = match pick(&agent, channel) {
+        Err(e) if channel == Channel::Stable && e.is::<Limited>() => plain_stable(&agent, want)?,
+        r => r?,
+    };
     let zip = release.assets.iter().find(|a| a.name == want).ok_or_else(|| anyhow!("{} has no {want}", release.tag_name))?;
     let build = release.assets.iter().find(|a| a.name == BUILD_FILE).map(|a| read_asset(&agent, a)).transpose()?;
     let (sha, subject) = match &build {
@@ -210,6 +238,9 @@ fn download(available: &Available, to: &Path, progress: &Progress) -> Result<()>
     progress.done.store(0, Ordering::Relaxed);
     progress.total.store(available.size, Ordering::Relaxed);
     let mut response = get(&agent(), &available.asset, "application/octet-stream").call().context("download failed")?;
+    if available.size == 0 {
+        progress.total.store(response.body().content_length().unwrap_or(0), Ordering::Relaxed);
+    }
     let mut reader = response.body_mut().with_config().limit(u64::MAX).reader();
     let mut file = fs::File::create(to)?;
     let mut buf = vec![0u8; 1 << 20];
