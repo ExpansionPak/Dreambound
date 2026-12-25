@@ -21,6 +21,11 @@ use std::time::{Duration, Instant};
 use wizard::{Outcome, Wizard};
 
 fn main() -> iced::Result {
+    // no opengl, old drivers say yes and then draw nothing. without vulkan or dx12 the cpu draws it
+    if std::env::var_os("WGPU_BACKEND").is_none() {
+        // nothing else is running yet
+        unsafe { std::env::set_var("WGPU_BACKEND", "vulkan,dx12,metal") };
+    }
     let mut install_arg = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
