@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <iostream>
 
+extern "C" void OS__SleepTicks_HLE_801aaca8(CpuContext* ctx);
+
 namespace KirbyFixes {
 namespace {
 
@@ -36,6 +38,13 @@ constexpr uint32_t kSetsunaIsSwing = 0x8068CA0C;
 constexpr uint32_t kSetsunaSwingTime = 0x8068CA88;
 bool g_swingHeld[4] = {};
 bool g_swingPress[4] = {};
+
+// movie decoder thread asking how many frames are still queued, r27 = player
+constexpr uint32_t kMovieQueuedFrames = 0x80150560;
+constexpr uint32_t kMovieLrPlaying = 0x801DC30C;
+constexpr uint32_t kMovieLrDraining = 0x801DC13C;
+constexpr uint32_t kMovieDecodedLast = 9;
+constexpr uint32_t kTicksPerMs = 60750;
 
 int g_minigame = 0;
 uint32_t g_forcedSetting = 0;
@@ -125,6 +134,22 @@ bool OnSoundPlayerSetVolume(CpuContext* ctx, const GuestHooks::HookCall& call, v
     return false;
 }
 
+// both waits poll with no sleep, a wii vsync interrupts them, here the main thread never ran again
+bool OnMovieQueuedFrames(CpuContext* ctx, const GuestHooks::HookCall& call, void*)
+{
+    const bool waiting = call.lr == kMovieLrDraining ||
+                         (call.lr == kMovieLrPlaying &&
+                          MemoryInline::FlatRead8(ctx->gpr[27] + kMovieDecodedLast) != 0);
+    if (!waiting) return true;
+    ctx->gpr[3] = 0;
+    ctx->gpr[4] = kTicksPerMs;
+    OS__SleepTicks_HLE_801aaca8(ctx);
+    ctx->gpr[3] = call.args[0];
+    ctx->gpr[4] = call.args[1];
+    ctx->lr = call.lr;
+    return true;
+}
+
 } // namespace
 
 void Install()
@@ -140,6 +165,7 @@ void Install()
         {kSetsunaCt, OnMinigameCt},
         {kSetsunaDt, OnMinigameDt},
         {kSoundPlayerSetVolume, OnSoundPlayerSetVolume},
+        {kMovieQueuedFrames, OnMovieQueuedFrames},
     };
     for (const auto& h : hooks) {
         if (!GuestHooks::AddHook(h.address, GuestHooks::HookKind::Pre, h.fn)) {
