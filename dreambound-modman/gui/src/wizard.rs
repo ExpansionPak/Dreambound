@@ -227,7 +227,7 @@ impl Wizard {
                     if self.stock.as_ref().is_none_or(|s| s.is_err()) {
                         self.stock = None;
                         return Task::perform(
-                            blocking(|| remote::fetch(remote::STOCK_REPO).map_err(|e| format!("{e:#}"))),
+                            blocking(|| remote::fetch(remote::STOCK_REPO, &mut Default::default()).map_err(|e| format!("{e:#}"))),
                             |r| Message::Wizard(Msg::StockFetched(r)),
                         );
                     }
@@ -296,7 +296,7 @@ impl Wizard {
                 stage.store(2, Ordering::Relaxed);
                 if asked {
                     let dir = install.mods_dir();
-                    let got = remote::seed(&dir).and_then(|()| stock.iter().try_for_each(|r| remote::install(&dir, r).map(|_| ())));
+                    let got = remote::seed(&dir).and_then(|()| stock.iter().try_for_each(|r| remote::install(&dir, r, false).map(|_| ())));
                     if let Err(e) = got {
                         *warning.lock().unwrap() =
                             Some(format!("Couldn't install the stock mods: {e:#}. You can get them from Mods > Get mods."));

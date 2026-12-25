@@ -19,6 +19,8 @@ nod = "=2.0.0-alpha.9"
 zerocopy = "0.8"
 toml_edit = "0.25"
 ureq = "3"
+sha2 = "0.10"
+ssh-key = { version = "0.6", default-features = false, features = ["std", "ed25519", "p256"] }
 modman-core = { path = "core" }
 
 [profile.release]

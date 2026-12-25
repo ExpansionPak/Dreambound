@@ -1,8 +1,10 @@
 // mod repos on github releases
 
-use crate::{Mods, read_manifest, valid_id};
+use crate::signed::{self, Seen};
+use crate::{Mods, ask_code, read_manifest, valid_id};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -33,6 +35,22 @@ pub struct Remote {
     pub tag: String,
     file: String,
     asset: String,
+    sha256: Option<String>,
+}
+
+impl Remote {
+    pub fn official(&self) -> bool {
+        official(&self.repo)
+    }
+}
+
+fn official(repo: &str) -> bool {
+    repo.eq_ignore_ascii_case(STOCK_REPO)
+}
+
+// a mod only gets replaced from the page it came from, ours also takes ones without a page
+fn owns(repo: &str, source: Option<&str>) -> bool {
+    source.map_or(official(repo), |s| s.eq_ignore_ascii_case(repo))
 }
 
 #[derive(Debug, Clone)]
@@ -77,6 +95,7 @@ struct IndexEntry {
     version: String,
     description: Option<String>,
     asset: String,
+    sha256: Option<String>,
 }
 
 pub fn seeded(mods_dir: &Path) -> bool {
@@ -172,7 +191,8 @@ fn parse_asset(name: &str) -> Option<(String, String)> {
 }
 
 // latest release: index.toml if there is one, else <id>-<version>.zip assets, else one zip for the whole repo
-pub fn fetch(repo: &str) -> Result<Vec<Remote>> {
+// ours has to be signed, seen = newest signed list so far
+pub fn fetch(repo: &str, seen: &mut Seen) -> Result<Vec<Remote>> {
     let agent = agent();
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
     let text = get(&agent, &url, "application/vnd.github+json")
@@ -191,6 +211,7 @@ pub fn fetch(repo: &str) -> Result<Vec<Remote>> {
         tag: release.tag_name.clone(),
         file: asset.name.clone(),
         asset: asset.url.clone(),
+        sha256: None,
     };
     if let Some(index) = release.assets.iter().find(|a| a.name.eq_ignore_ascii_case("index.toml")) {
         let text = get(&agent, &index.url, "application/octet-stream")
@@ -198,6 +219,15 @@ pub fn fetch(repo: &str) -> Result<Vec<Remote>> {
             .with_context(|| format!("can't read the index of {repo}"))?
             .body_mut()
             .read_to_string()?;
+        if official(repo) {
+            let part = |name: &str| -> Result<String> {
+                let a = release.assets.iter().find(|a| a.name == name).ok_or_else(|| anyhow!("{repo}: {name} is missing, the mod list is NOT signed"))?;
+                Ok(get(&agent, &a.url, "application/octet-stream").call()?.body_mut().read_to_string()?)
+            };
+            let (index_sig, signers, signers_sig) = (part("index.toml.sig")?, part("signers.toml")?, part("signers.toml.sig")?);
+            let files = signed::Files { index: &text, index_sig: &index_sig, signers: &signers, signers_sig: &signers_sig };
+            *seen = signed::check(signed::ROOT, &files, seen, signed::now()).with_context(|| repo.to_string())?.1;
+        }
         let index: Index = toml::from_str(&text).with_context(|| format!("bad index.toml in {repo}"))?;
         return Ok(index
             .mods
@@ -205,9 +235,13 @@ pub fn fetch(repo: &str) -> Result<Vec<Remote>> {
             .filter(|e| valid_id(&e.id))
             .filter_map(|e| {
                 let asset = release.assets.iter().find(|a| a.name == e.asset)?;
-                Some(remote(Some(e.id.clone()), e.name.unwrap_or(e.id), e.version, e.description.unwrap_or_default(), asset))
+                let found = remote(Some(e.id.clone()), e.name.unwrap_or(e.id), e.version, e.description.unwrap_or_default(), asset);
+                Some(Remote { sha256: e.sha256, ..found })
             })
             .collect());
+    }
+    if official(repo) {
+        bail!("{repo}: no index.toml, the mod list is NOT signed");
     }
     let zips: Vec<&Asset> = release.assets.iter().filter(|a| a.name.to_ascii_lowercase().ends_with(".zip")).collect();
     let named: Vec<Remote> = zips
@@ -243,8 +277,10 @@ pub fn check(mods_dir: &Path) -> Check {
             i.manifest.is_some().then_some((i.id, name, version, source))
         })
         .collect();
+    let mut seen = Seen::load(mods_dir);
+    let before = seen.clone();
     for repo in repos(mods_dir) {
-        let remotes = match fetch(&repo) {
+        let remotes = match fetch(&repo, &mut seen) {
             Ok(r) => r,
             Err(e) => {
                 out.errors.push(format!("{e:#}"));
@@ -257,6 +293,7 @@ pub fn check(mods_dir: &Path) -> Check {
                 None => installed.iter().find(|m| m.3.as_deref() == Some(repo.as_str())),
             };
             match have {
+                Some((_, _, _, source)) if !owns(&repo, source.as_deref()) => {}
                 Some((id, name, version, _)) => {
                     if newer(&remote.version, version) {
                         out.updates.push(Update { id: id.clone(), name: name.clone(), from: version.clone(), remote });
@@ -264,6 +301,11 @@ pub fn check(mods_dir: &Path) -> Check {
                 }
                 None => out.available.push(remote),
             }
+        }
+    }
+    if seen != before {
+        if let Err(e) = seen.save(mods_dir) {
+            out.errors.push(format!("{e:#}"));
         }
     }
     out
@@ -275,22 +317,43 @@ fn download(remote: &Remote, to: &Path) -> Result<()> {
         .with_context(|| format!("can't download {}", remote.tag))?;
     let tmp = to.with_extension("part");
     std::io::copy(&mut response.body_mut().as_reader(), &mut fs::File::create(&tmp)?)?;
+    if let Err(e) = verify(remote, &tmp) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
     fs::rename(&tmp, to)?;
     Ok(())
 }
 
-// returns the mod id
-pub fn install(mods_dir: &Path, remote: &Remote) -> Result<String> {
+// index.toml checksum, other pages may have none
+fn verify(remote: &Remote, file: &Path) -> Result<()> {
+    let Some(want) = &remote.sha256 else {
+        if remote.official() {
+            bail!("{} was NOT installed: it has no checksum", remote.name);
+        }
+        return Ok(());
+    };
+    let mut hash = Sha256::new();
+    std::io::copy(&mut fs::File::open(file)?, &mut hash)?;
+    let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if !got.eq_ignore_ascii_case(want.trim()) {
+        bail!("{} was NOT installed: the download doesn't match its checksum", remote.name);
+    }
+    Ok(())
+}
+
+// returns the mod id, CodeMod error = not ours, has code and code_ok is off
+pub fn install(mods_dir: &Path, remote: &Remote, code_ok: bool) -> Result<String> {
     let downloads = mods_dir.join(".downloads");
     fs::create_dir_all(&downloads)?;
     let zip = downloads.join(&remote.file);
     download(remote, &zip)?;
-    let result = install_zip(mods_dir, remote, &zip);
+    let result = install_zip(mods_dir, remote, &zip, code_ok);
     let _ = fs::remove_file(&zip);
     result
 }
 
-fn install_zip(mods_dir: &Path, remote: &Remote, zip: &Path) -> Result<String> {
+fn install_zip(mods_dir: &Path, remote: &Remote, zip: &Path, code_ok: bool) -> Result<String> {
     let mut mods = Mods::open(mods_dir)?;
     let old_id = remote.id.clone().or_else(|| {
         mods.ids().into_iter().find(|id| source_of(&mods_dir.join(id)).is_some_and(|s| s.repo == remote.repo))
@@ -298,7 +361,18 @@ fn install_zip(mods_dir: &Path, remote: &Remote, zip: &Path) -> Result<String> {
     let old = old_id.map(|id| mods_dir.join(id)).filter(|f| f.is_dir());
     let kept = old.as_deref().map(keep_files).unwrap_or_default();
     let fresh = old.is_none();
-    let id = mods.install(zip, false, true)?;
+    let id = mods.install_if(zip, false, true, |m| {
+        let id = m.id.as_str();
+        if remote.id.as_deref().is_some_and(|want| want != id) {
+            bail!("{} was NOT installed: it calls itself {id} inside", remote.name);
+        }
+        let there = mods_dir.join(id);
+        let source = source_of(&there).map(|s| s.repo);
+        if there.is_dir() && !owns(&remote.repo, source.as_deref()) {
+            bail!("{} was NOT installed: it would replace {id}, which isn't from {}", remote.name, remote.repo);
+        }
+        ask_code(m, &remote.repo, code_ok || remote.official())
+    })?;
     let folder = mods_dir.join(&id);
     for (rel, bytes) in kept {
         let target = folder.join(&rel);
@@ -334,10 +408,119 @@ pub fn first_boot(mods_dir: &Path) -> Result<Vec<String>> {
     }
     let mut done = Vec::new();
     for remote in check.available.iter().filter(|r| r.repo == STOCK_REPO) {
-        done.push(install(mods_dir, remote)?);
+        done.push(install(mods_dir, remote, false)?);
     }
     for update in check.updates.iter().filter(|u| u.remote.repo == STOCK_REPO) {
-        done.push(install(mods_dir, &update.remote)?);
+        done.push(install(mods_dir, &update.remote, false)?);
     }
     Ok(done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checksum() {
+        let file = std::env::temp_dir().join(format!("dreambound-sum-{}", std::process::id()));
+        fs::write(&file, b"abc").unwrap();
+        let mut r = Remote {
+            repo: "expansionpak/dreambound-mods".into(),
+            id: None,
+            name: "x".into(),
+            version: "1".into(),
+            description: String::new(),
+            tag: "1".into(),
+            file: "x.zip".into(),
+            asset: String::new(),
+            sha256: None,
+        };
+        assert!(r.official());
+        assert!(verify(&r, &file).is_err());
+        r.sha256 = Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into());
+        assert!(verify(&r, &file).is_ok());
+        fs::write(&file, b"abd").unwrap();
+        assert!(verify(&r, &file).is_err());
+        let _ = fs::remove_file(&file);
+    }
+
+    #[test]
+    fn only_its_own_page_replaces_a_mod() {
+        assert!(owns(STOCK_REPO, None));
+        assert!(owns(STOCK_REPO, Some("expansionpak/dreambound-mods")));
+        assert!(!owns("someone/mods", Some(STOCK_REPO)));
+        assert!(!owns("someone/mods", None));
+        assert!(!owns(STOCK_REPO, Some("someone/mods")));
+
+        let dir = std::env::temp_dir().join(format!("dreambound-own-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("mods/netplay")).unwrap();
+        let toml = |id: &str| format!("id = \"{id}\"\nname = \"x\"\nversion = \"99\"\n");
+        fs::write(dir.join("mods/netplay/mod.toml"), toml("netplay").replace("99", "1")).unwrap();
+        fs::write(dir.join("mods/netplay").join(SOURCE_FILE), format!("repo = \"{STOCK_REPO}\"\ntag = \"mods\"\n")).unwrap();
+        fs::create_dir_all(dir.join("bad")).unwrap();
+        fs::write(dir.join("bad/mod.toml"), toml("netplay")).unwrap();
+        let mut r = Remote {
+            repo: "someone/mods".into(),
+            id: Some("netplay".into()),
+            name: "x".into(),
+            version: "99".into(),
+            description: String::new(),
+            tag: "1".into(),
+            file: "x.zip".into(),
+            asset: String::new(),
+            sha256: None,
+        };
+        let still = || fs::read_to_string(dir.join("mods/netplay/mod.toml")).unwrap().contains("version = \"1\"");
+        assert!(install_zip(&dir.join("mods"), &r, &dir.join("bad"), false).is_err() && still());
+        // other name on the page than inside
+        r.id = Some("cool-textures".into());
+        assert!(install_zip(&dir.join("mods"), &r, &dir.join("bad"), false).is_err() && still());
+        r.id = None;
+        assert!(install_zip(&dir.join("mods"), &r, &dir.join("bad"), false).is_err() && still());
+        r.repo = STOCK_REPO.into();
+        assert!(install_zip(&dir.join("mods"), &r, &dir.join("bad"), false).is_ok() && !still());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_code_asks() {
+        let dir = std::env::temp_dir().join(format!("dreambound-code-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mods = dir.join("mods");
+        let make = |id: &str, code: &str| {
+            fs::create_dir_all(dir.join(id)).unwrap();
+            fs::write(dir.join(id).join("mod.toml"), format!("id = \"{id}\"\nversion = \"1\"\n{code}")).unwrap();
+            dir.join(id)
+        };
+        let asked = |r: Result<String>| r.unwrap_err().downcast_ref::<crate::CodeMod>().is_some();
+        let plain = make("cool-textures", "");
+        // code for one system only
+        let code = make("cool-code", "[code]\nwindows = \"x.dll\"\n");
+        let file = |p: &Path, ok: bool| Mods::open(&mods).unwrap().install(p, true, false, ok);
+        assert!(file(&plain, false).is_ok());
+        assert!(asked(file(&code, false)) && !mods.join("cool-code").exists());
+        assert!(file(&code, true).is_ok());
+        let _ = fs::remove_dir_all(&mods);
+        let mut r = Remote {
+            repo: "someone/mods".into(),
+            id: None,
+            name: "x".into(),
+            version: "1".into(),
+            description: String::new(),
+            tag: "1".into(),
+            file: "x.zip".into(),
+            asset: String::new(),
+            sha256: None,
+        };
+        assert!(install_zip(&mods, &r, &plain, false).is_ok());
+        assert!(asked(install_zip(&mods, &r, &code, false)));
+        assert!(install_zip(&mods, &r, &code, true).is_ok());
+        // an update asks again, the old one stays
+        assert!(asked(install_zip(&mods, &r, &code, false)) && mods.join("cool-code/mod.toml").is_file());
+        let _ = fs::remove_dir_all(&mods);
+        r.repo = STOCK_REPO.into();
+        assert!(install_zip(&mods, &r, &code, false).is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

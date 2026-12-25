@@ -2,9 +2,16 @@ use crate::skin::{self, Tone, at, boxed, pop, skip};
 use iced::widget::{button, column, container, row, scrollable, space, stack, text, text_input};
 use iced::{Center, Color, Element, Fill, Subscription, Task, event, time, window};
 use modman_core::remote::{self, Check, Remote};
-use modman_core::{Fingerprint, ModInfo, Mods as ModList, Paths, fingerprint};
+use modman_core::{CodeMod, Fingerprint, ModInfo, Mods as ModList, Paths, fingerprint};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+/// what gets installed after a yes
+#[derive(Debug, Clone)]
+pub enum Pick {
+    Page(Remote),
+    File(PathBuf),
+}
 
 #[derive(Debug, Clone)]
 pub enum Msg {
@@ -27,6 +34,8 @@ pub enum Msg {
     UpdateAll,
     UpdateOne(String),
     Get(Remote),
+    Risky(Pick, CodeMod),
+    GetAnyway(bool),
     Done(Result<Vec<String>, String>),
     RepoInput(String),
     AddRepo,
@@ -46,6 +55,7 @@ pub struct Mods {
     busy: Option<String>,
     show_get: bool,
     repo_input: String,
+    risky: Option<(Pick, CodeMod)>,
 }
 
 impl Mods {
@@ -61,6 +71,7 @@ impl Mods {
             stamp: Vec::new(),
             check: Check::default(),
             busy: None,
+            risky: None,
             show_get: false,
             repo_input: String::new(),
         };
@@ -86,6 +97,38 @@ impl Mods {
     fn run(&mut self, label: &str, job: impl FnOnce() -> anyhow::Result<Vec<String>> + Send + 'static) -> Task<crate::Message> {
         self.busy = Some(label.to_string());
         Task::perform(blocking(move || job().map_err(|e| format!("{e:#}"))), |r| crate::Message::Mods(Msg::Done(r)))
+    }
+
+    fn get(&mut self, label: &str, r: Remote, code_ok: bool) -> Task<crate::Message> {
+        self.busy = Some(label.to_string());
+        let dir = self.paths.mods_dir.clone();
+        let job = move || match remote::install(&dir, &r, code_ok) {
+            Ok(id) => Msg::Done(Ok(vec![id])),
+            Err(e) => match e.downcast_ref::<CodeMod>() {
+                Some(c) => Msg::Risky(Pick::Page(r), c.clone()),
+                None => Msg::Done(Err(format!("{e:#}"))),
+            },
+        };
+        Task::perform(blocking(job), crate::Message::Mods)
+    }
+
+    fn install_file(&mut self, path: PathBuf, code_ok: bool) {
+        let result = ModList::open(&self.paths.mods_dir).and_then(|mut m| {
+            let id = m.install(&path, true, false, code_ok)?;
+            m.save()?;
+            Ok(id)
+        });
+        self.reload();
+        match result {
+            Ok(id) => {
+                self.status = format!("installed {id}");
+                self.selected = Some(id);
+            }
+            Err(e) => match e.downcast_ref::<CodeMod>() {
+                Some(c) => self.risky = Some((Pick::File(path), c.clone())),
+                None => self.status = format!("{e:#}"),
+            },
+        }
     }
 
     pub fn enabled(&self) -> usize {
@@ -128,20 +171,30 @@ impl Mods {
             }
             Msg::UpdateAll if self.busy.is_none() => {
                 let dir = self.paths.mods_dir.clone();
-                let updates = self.check.updates.clone();
+                // other pages ask one by one
+                let updates: Vec<_> = self.check.updates.iter().filter(|u| u.remote.official()).cloned().collect();
+                if updates.is_empty() {
+                    self.status = "These aren't from us, update them one by one.".into();
+                    return Task::none();
+                }
                 return self.run("Updating...", move || {
-                    updates.iter().map(|u| remote::install(&dir, &u.remote)).collect()
+                    updates.iter().map(|u| remote::install(&dir, &u.remote, false)).collect()
                 });
             }
             Msg::UpdateOne(id) if self.busy.is_none() => {
                 let Some(u) = self.check.updates.iter().find(|u| u.id == id).cloned() else { return Task::none() };
-                let dir = self.paths.mods_dir.clone();
-                return self.run("Updating...", move || remote::install(&dir, &u.remote).map(|id| vec![id]));
+                return self.get("Updating...", u.remote, false);
             }
-            Msg::Get(r) if self.busy.is_none() => {
-                let dir = self.paths.mods_dir.clone();
-                return self.run("Installing...", move || remote::install(&dir, &r).map(|id| vec![id]));
+            Msg::Get(r) if self.busy.is_none() => return self.get("Installing...", r, false),
+            Msg::Risky(pick, code) => {
+                self.busy = None;
+                self.risky = Some((pick, code));
             }
+            Msg::GetAnyway(yes) => match self.risky.take() {
+                Some((Pick::Page(r), _)) if yes => return self.get("Installing...", r, true),
+                Some((Pick::File(path), _)) if yes => self.install_file(path, true),
+                _ => {}
+            },
             Msg::UpdateAll | Msg::UpdateOne(_) | Msg::Get(_) => {}
             Msg::Done(result) => {
                 self.busy = None;
@@ -214,9 +267,9 @@ impl Mods {
             }
             Msg::Install(None) => {}
             Msg::Install(Some(path)) => {
-                if let Some(id) = self.change(|m| m.install(&path, true, false)) {
-                    self.status = format!("installed {id}");
-                    self.selected = Some(id);
+                // one question at a time
+                if self.risky.is_none() {
+                    self.install_file(path, false);
                 }
             }
             Msg::NewId(id) => self.new_id = id,
@@ -280,7 +333,10 @@ impl Mods {
             ));
         }
         let (y, h) = (236.0, 380.0);
-        if self.show_get {
+        if let Some((_, code)) = &self.risky {
+            layers.push(skin::window(&skin::PANEL_WIDE, 22.0, y, 1236.0, h, pop("Code mod", 24.0, skin::BAND_TEXT).into()));
+            layers.push(skin::inside(22.0, y, 1236.0, h, self.risky_view(code)));
+        } else if self.show_get {
             layers.push(skin::window(&skin::PANEL_WIDE, 22.0, y, 1236.0, h, pop("Get mods", 24.0, skin::BAND_TEXT).into()));
             layers.push(skin::inside(22.0, y, 1236.0, h, self.get_view()));
         } else if self.mods.is_empty() {
@@ -338,6 +394,23 @@ impl Mods {
             .align_y(Center),
         ));
         stack(layers).into()
+    }
+
+    fn risky_view(&self, code: &CodeMod) -> Element<'_, Msg> {
+        let [title, from, what, unchecked] = code.warning();
+        column![
+            pop(title, 30.0, skin::RED),
+            skip(from, 16.0, skin::BROWN),
+            skip(what, 16.0, skin::BROWN),
+            skip(unchecked, 16.0, skin::BROWN),
+            row![
+                skin::small("No, don't install it", Tone::Gold, Some(Msg::GetAnyway(false))),
+                skin::small("Yes, I trust this person", Tone::Red, self.busy.is_none().then_some(Msg::GetAnyway(true))),
+            ]
+            .spacing(12),
+        ]
+        .spacing(14)
+        .into()
     }
 
     fn get_view(&self) -> Element<'_, Msg> {

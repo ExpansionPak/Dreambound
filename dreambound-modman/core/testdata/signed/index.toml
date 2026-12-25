@@ -1,0 +1,50 @@
+serial = 1798157449
+
+[[mod]]
+id = "dreamkit"
+name = "Dreamkit"
+version = "0.1.1"
+description = "Modding API for Dreambound: heroes, actions, abilities, health, input, maps and warps for other mods."
+asset = "dreamkit-0.1.1.zip"
+sha256 = "abc7ea39b34e93f40ec2007e97d5e4d010ba9ac171dcde31946b96f0c8c40299"
+
+[[mod]]
+id = "kirby-hd"
+name = "HD Character Textures"
+version = "1.2.2"
+description = "Remastered character textures. Credit to cast for making the textures!"
+asset = "kirby-hd-1.2.2.zip"
+sha256 = "5659b14c22a69687711fe57f5b7aea68103f74baef4a1c06fe3024a90aad3cfb"
+
+[[mod]]
+id = "netplay"
+name = "Netplay"
+version = "0.2.7"
+description = "Play Dreambound online with up to 4 friends!"
+asset = "netplay-0.2.7.zip"
+sha256 = "8ba9f7b9a5b63199c2ca33d79ad6d0bb319ca8d5d46122f4aa402adc6996304a"
+
+[[mod]]
+id = "rich-presence"
+name = "Rich Presence"
+version = "0.1.0"
+description = "Discord rich presence with the current level and online players. Needs Dreamkit."
+asset = "rich-presence-0.1.0.zip"
+sha256 = "b91964dbb31d4b205b895dd2cc4814099b5932876c58114abe15840db4254798"
+
+[[mod]]
+id = "skip-strap"
+name = "Skip Strap Screen"
+version = "0.1.1"
+description = "Skip the wrist strap screen at boot"
+asset = "skip-strap-0.1.1.zip"
+sha256 = "449fab49dc1fb8ed38e9a5f0442856bf8b59c82e17116c0eacee0935502faff9"
+
+[[mod]]
+id = "stage-warp"
+name = "Stage Warp"
+version = "0.2.0"
+description = "Warp to any room from F10 > Mods > Stage Warp. Needs Dreamkit."
+asset = "stage-warp-0.2.0.zip"
+sha256 = "f5b685cabc5f33510720a2d6bbdacb2e4e468bf8f68bd497e66fe7862251f295"
+

@@ -12,4 +12,6 @@ nod.workspace = true
 zerocopy.workspace = true
 toml_edit.workspace = true
 ureq.workspace = true
+sha2.workspace = true
+ssh-key.workspace = true
 serde_json.workspace = true

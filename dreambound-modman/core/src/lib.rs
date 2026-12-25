@@ -3,6 +3,7 @@
 pub mod install;
 pub mod pad;
 pub mod remote;
+pub mod signed;
 pub mod update;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -64,6 +65,43 @@ pub struct Manifest {
     pub default_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keep: Vec<String>,
+}
+
+/// it has code and nobody said yes to that yet
+#[derive(Debug, Clone)]
+pub struct CodeMod {
+    pub name: String,
+    pub from: String,
+}
+
+impl CodeMod {
+    // be as blunt as possible to prevent people from fucking themselves over
+    pub fn warning(&self) -> [String; 4] {
+        [
+            "THIS CAN GET YOU HACKED".into(),
+            format!("{} comes from {}, not from us.", self.name, self.from),
+            "It's a code mod, and a code mod is a program. It can steal your passwords, delete your files or take over your PC.".into(),
+            "We have NOT checked it. Say no unless you know and trust whoever made it.".into(),
+        ]
+    }
+}
+
+impl std::fmt::Display for CodeMod {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.warning().join("\n"))
+    }
+}
+
+impl std::error::Error for CodeMod {}
+
+// code for any system counts
+fn ask_code(m: &Manifest, from: &str, code_ok: bool) -> Result<()> {
+    if m.code.is_some() && !code_ok {
+        let version = m.version.as_deref().unwrap_or("");
+        let name = format!("{} {version}", m.name.as_deref().unwrap_or(&m.id));
+        return Err(CodeMod { name: name.trim().into(), from: from.into() }.into());
+    }
+    Ok(())
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -316,17 +354,29 @@ impl Mods {
         Ok(())
     }
 
-    // dir or zip, mod.toml at top or one level down
-    pub fn install(&mut self, source: &Path, enable: bool, replace: bool) -> Result<String> {
+    // dir or zip, mod.toml at top or one level down, CodeMod error = has code and code_ok is off
+    pub fn install(&mut self, source: &Path, enable: bool, replace: bool, code_ok: bool) -> Result<String> {
+        self.install_if(source, enable, replace, |m| ask_code(m, "a file", code_ok))
+    }
+
+    // allow sees what's in the zip itself, before anything is replaced
+    fn install_if(&mut self, source: &Path, enable: bool, replace: bool, allow: impl Fn(&Manifest) -> Result<()>) -> Result<String> {
         let staging = self.dir.join(".installing");
         let _ = fs::remove_dir_all(&staging);
         fs::create_dir_all(&staging)?;
-        let result = self.install_staged(source, &staging, enable, replace);
+        let result = self.install_staged(source, &staging, enable, replace, allow);
         let _ = fs::remove_dir_all(&staging);
         result
     }
 
-    fn install_staged(&mut self, source: &Path, staging: &Path, enable: bool, replace: bool) -> Result<String> {
+    fn install_staged(
+        &mut self,
+        source: &Path,
+        staging: &Path,
+        enable: bool,
+        replace: bool,
+        allow: impl Fn(&Manifest) -> Result<()>,
+    ) -> Result<String> {
         if source.is_dir() {
             copy_dir(source, staging)?;
         } else if source.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
@@ -339,6 +389,7 @@ impl Mods {
         if !valid_id(&manifest.id) {
             bail!("bad id {:?}", manifest.id);
         }
+        allow(&manifest)?;
         let target = self.dir.join(&manifest.id);
         if target.exists() {
             if !replace {

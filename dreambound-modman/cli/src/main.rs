@@ -2,7 +2,7 @@
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
-use modman_core::{ModInfo, Mods, Paths, find_paths, launch, remote};
+use modman_core::{CodeMod, ModInfo, Mods, Paths, find_paths, launch, remote};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -56,6 +56,9 @@ enum Command {
         /// overwrite
         #[arg(long)]
         replace: bool,
+        /// needed for mods with code
+        #[arg(long)]
+        i_trust_this_person: bool,
     },
     /// delete
     Remove { id: String },
@@ -81,9 +84,19 @@ enum Command {
     /// updates and new mods from repos
     Updates,
     /// install updates, all if no ids
-    Update { ids: Vec<String> },
+    Update {
+        ids: Vec<String>,
+        /// needed for code mods that are not from us, name them too
+        #[arg(long)]
+        i_trust_this_person: bool,
+    },
     /// install a mod from a repo
-    Get { id: String },
+    Get {
+        id: String,
+        /// needed for code mods that are not from us
+        #[arg(long)]
+        i_trust_this_person: bool,
+    },
     /// add the stock repo and install its mods
     FirstBoot,
 }
@@ -133,9 +146,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let position = mods.position(&id)? + 1;
             out(json!({ "ok": true, "id": id, "position": position, "order": mods.ids() }), format!("{id} -> {position}"));
         }
-        Command::Install { path, disabled, replace } => {
+        Command::Install { path, disabled, replace, i_trust_this_person } => {
             let mut mods = open()?;
-            let id = mods.install(&path, !disabled, replace)?;
+            let id = mods.install(&path, !disabled, replace, i_trust_this_person).map_err(tell_flag)?;
             mods.save()?;
             let info = mods.info(&id)?;
             let state = if info.enabled { "enabled" } else { "disabled" };
@@ -199,24 +212,30 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let text = if lines.is_empty() { "up to date".into() } else { lines.join("\n") };
             out(json!({ "ok": check.errors.is_empty(), "updates": updates, "available": available, "errors": check.errors }), text);
         }
-        Command::Update { ids } => {
+        Command::Update { ids, i_trust_this_person } => {
             let check = remote::check(&paths.mods_dir);
             if let Some(e) = check.errors.first() {
                 bail!("{e}");
             }
             let mut done = Vec::new();
             for u in check.updates.iter().filter(|u| ids.is_empty() || ids.contains(&u.id)) {
-                remote::install(&paths.mods_dir, &u.remote)?;
+                match remote::install(&paths.mods_dir, &u.remote, i_trust_this_person && ids.contains(&u.id)) {
+                    Err(e) if e.is::<CodeMod>() => {
+                        eprintln!("skipped {}:\n{e}\nto update it anyway: update {} --i-trust-this-person", u.id, u.id);
+                        continue;
+                    }
+                    r => r?,
+                };
                 done.push(format!("{} {} -> {}", u.id, u.from, u.remote.version));
             }
             let text = if done.is_empty() { "nothing to update".into() } else { done.join("\n") };
             out(json!({ "ok": true, "updated": done }), text);
         }
-        Command::Get { id } => {
+        Command::Get { id, i_trust_this_person } => {
             let check = remote::check(&paths.mods_dir);
             let found = check.available.iter().find(|r| r.id.as_deref() == Some(id.as_str()) || r.name == id);
             let Some(r) = found else { bail!("{id} isn't in any repo, or is already installed") };
-            let installed = remote::install(&paths.mods_dir, r)?;
+            let installed = remote::install(&paths.mods_dir, r, i_trust_this_person).map_err(tell_flag)?;
             out(json!({ "ok": true, "id": installed }), format!("installed {installed} {}", r.version));
         }
         Command::FirstBoot => {
@@ -304,4 +323,8 @@ fn info_text(m: &ModInfo) -> String {
     lines.extend(m.problems.iter().map(|p| format!("! {p}")));
     lines.extend(m.warnings.iter().map(|w| format!("~ {w}")));
     lines.join("\n")
+}
+
+fn tell_flag(e: anyhow::Error) -> anyhow::Error {
+    if e.is::<CodeMod>() { anyhow::anyhow!("{e}\nIf you do, run this again with --i-trust-this-person") } else { e }
 }
