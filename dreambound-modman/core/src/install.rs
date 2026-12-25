@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, anyhow, bail};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -13,6 +14,8 @@ pub const DISC_EXTENSIONS: &[&str] = &["iso", "wbfs", "rvz", "wia", "ciso", "gcz
 const MARKER: &str = "portable.txt";
 const MARKER_DEPTH: usize = 4;
 const POINTER_FILE: &str = "launcher.toml";
+// main.dol on the retail disc, before the metafortress patch
+const RETAIL_DOL: &str = "f05f4c99e42ec4bcb32780a724088ced17dfc51c540f4c3a0e03411d7fe3a289";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Install {
@@ -475,6 +478,15 @@ fn check_id(id: &str) -> Result<()> {
     Ok(())
 }
 
+// the game's code is built in, a patched dol would never run
+fn check_dol(dol: &[u8]) -> Result<()> {
+    let hash: String = Sha256::digest(dol).iter().map(|b| format!("{b:02x}")).collect();
+    if hash != RETAIL_DOL {
+        bail!("This disc has been modded or patched. Dreambound needs an original copy of the game.");
+    }
+    Ok(())
+}
+
 pub fn inspect_disc(path: &Path) -> Result<DiscInfo> {
     let disc = open_disc(path)?;
     let header = disc.header();
@@ -488,6 +500,7 @@ pub fn inspect_disc(path: &Path) -> Result<DiscInfo> {
         .open_partition_kind(nod::common::PartitionKind::Data, &Default::default())
         .map_err(|e| anyhow!("Couldn't open the game partition: {e}"))?;
     let meta = partition.meta().map_err(|e| anyhow!("Couldn't read the game partition: {e}"))?;
+    check_dol(&meta.raw_dol)?;
     let fst = nod::disc::fst::Fst::new(&meta.raw_fst).map_err(|e| anyhow!("Bad file table: {e}"))?;
     let data_size = fst.iter().filter(|(_, n, _)| n.is_file()).map(|(_, n, _)| n.length() as u64).sum();
     Ok(DiscInfo { path: path.to_path_buf(), id, title, data_size, extracted: false })
@@ -504,6 +517,7 @@ pub fn inspect_extracted(dir: &Path) -> Result<DiscInfo> {
     }
     let id = String::from_utf8_lossy(&boot[..6]).into_owned();
     check_id(&id)?;
+    check_dol(&fs::read(dir.join("sys").join("main.dol")).map_err(|_| anyhow!("sys/main.dol is missing."))?)?;
     let title = String::from_utf8_lossy(&boot[0x20..0x60]).trim_end_matches('\0').to_string();
     Ok(DiscInfo { path: dir, id, title, data_size: 0, extracted: true })
 }
@@ -623,6 +637,40 @@ pub fn human_size(bytes: u64) -> String {
         format!("{:.0} MB", b / 1e6)
     } else {
         format!("{:.0} KB", b / 1e3)
+    }
+}
+
+#[cfg(test)]
+mod dol_tests {
+    use super::*;
+
+    #[test]
+    fn patched_folder_is_refused() {
+        let root = std::env::temp_dir().join(format!("db-dol-{}", std::process::id()));
+        fs::create_dir_all(root.join("files")).unwrap();
+        fs::create_dir_all(root.join("sys")).unwrap();
+        fs::write(root.join("sys/fst.bin"), b"x").unwrap();
+        let mut boot = vec![0u8; 0x80];
+        boot[..6].copy_from_slice(GAME_ID.as_bytes());
+        fs::write(root.join("sys/boot.bin"), boot).unwrap();
+        let missing = inspect_extracted(&root).unwrap_err().to_string();
+        fs::write(root.join("sys/main.dol"), b"patched").unwrap();
+        let patched = inspect_extracted(&root).unwrap_err().to_string();
+        fs::remove_dir_all(&root).unwrap();
+        assert!(missing.contains("missing"), "{missing}");
+        assert!(patched.contains("modded"), "{patched}");
+    }
+
+    // DREAMBOUND_TEST_DISC: a retail image or DATA folder, DREAMBOUND_TEST_PATCHED: a modded one
+    #[test]
+    fn real_discs() {
+        let inspect = |p: PathBuf| if p.is_dir() { inspect_extracted(&p) } else { inspect_disc(&p) };
+        if let Some(p) = std::env::var_os("DREAMBOUND_TEST_DISC") {
+            inspect(p.into()).unwrap();
+        }
+        if let Some(p) = std::env::var_os("DREAMBOUND_TEST_PATCHED") {
+            assert!(inspect(p.into()).unwrap_err().to_string().contains("modded"));
+        }
     }
 }
 
