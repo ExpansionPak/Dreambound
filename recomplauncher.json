@@ -6,8 +6,8 @@
   "inputs": [
     {
       "id": "game",
-      "label": "Your disc image of Kirby's Return to Dream Land, the US version (SUKE01)",
-      "help": "ISO, WBFS, RVZ, WIA, CISO or GCZ. It's unpacked once, then the game plays without it.",
+      "label": "Your disc of Kirby's Return to Dream Land, US version (.iso, .wbfs, .rvz, .wia, .ciso, .gcz)",
+      "help": "SUKE01. It's unpacked once, then the game plays without it.",
       "role": "game",
       "formats": [{ "type": "file", "extensions": ["iso", "wbfs", "rvz", "wia", "ciso", "gcz"] }],
       "check": { "ids": ["SUKE01"] }
