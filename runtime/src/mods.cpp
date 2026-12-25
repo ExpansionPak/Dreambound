@@ -30,6 +30,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -83,6 +84,15 @@ bool CallBridge(CpuContext* ctx, const GuestHooks::HookCall& call, void* user) {
 
 // mods in load order, rank = index; set while a mod inits
 std::vector<const ModInfoStorage*> g_ranked;
+struct InstalledMod {
+    std::string id;
+    std::string name;
+    std::string version;
+    std::string root;
+    uint32_t flags;
+};
+// running ones first, load order
+std::vector<InstalledMod> g_installed;
 int32_t g_initRank = -1;
 std::mutex g_exportMutex;
 std::map<std::string, std::pair<void*, int32_t>> g_exports;
@@ -327,6 +337,15 @@ int ApiPointerSourceSet(const WcModInfo* self, WcPointerFn fn, void* user) {
     return 1;
 }
 
+int ApiModGet(uint32_t index, WcModEntry* out) {
+    if (index >= g_installed.size()) {
+        return 0;
+    }
+    const InstalledMod& m = g_installed[index];
+    *out = {m.id.c_str(), m.name.c_str(), m.version.c_str(), m.root.c_str(), m.flags};
+    return 1;
+}
+
 const WcModApi kApi{
     WC_MOD_API_VERSION, sizeof(WcModApi),
     ApiHookAdd, ApiHookRemove, ApiCallOriginal,
@@ -339,6 +358,7 @@ const WcModApi kApi{
     ApiPresenceSet,
     ApiHookAddEx, ApiHookOwner, ApiExportFn, ApiImportFn,
     ApiMenuAdd, ApiPointerSourceSet,
+    ApiModGet,
 };
 
 const char* CurrentGameId() {
@@ -481,6 +501,30 @@ bool HasCodePatches(const std::string& who, const fs::path& root, const std::str
     std::_Exit(EXIT_FAILURE);
 }
 
+// texture folders only touch the picture, disc files move game memory around
+uint32_t KindFlags(const Mod& mod) {
+    std::error_code ec;
+    return (mod.code.empty() ? 0u : WC_MOD_CODE) | (fs::is_directory(mod.root / "files", ec) ? WC_MOD_FILES : 0u);
+}
+
+std::vector<std::string> IdList(const char* env) {
+    std::vector<std::string> ids;
+    std::stringstream in(env ? env : "");
+    for (std::string id; std::getline(in, id, ',');) {
+        ids.push_back(id);
+    }
+    return ids;
+}
+
+// netplay session: the only mods allowed, comma separated, in load order
+std::optional<std::vector<std::string>> SessionMods() {
+    const char* env = std::getenv("DREAMBOUND_SESSION_MODS");
+    if (!env || !*env) {
+        return std::nullopt;
+    }
+    return IdList(env);
+}
+
 // enabled, right game, deps met, no conflicts, load order
 std::vector<Mod> ActiveMods(const fs::path& dir, const std::string& game) {
     const fs::path listPath = dir / "modlist.toml";
@@ -517,12 +561,52 @@ std::vector<Mod> ActiveMods(const fs::path& dir, const std::string& game) {
         }
     }
 
+    // session mods: a received copy beats ours, one that is off gets turned on
+    const char* extraEnv = std::getenv("DREAMBOUND_MODS_EXTRA");
+    const fs::path extra = extraEnv && *extraEnv ? RuntimeConfigFile::PathFromUtf8(extraEnv) : fs::path();
+    const auto received = [&](const std::string& id) {
+        return !extra.empty() && fs::is_regular_file(extra / RuntimeConfigFile::PathFromUtf8(id) / "mod.toml", ec);
+    };
+    const auto folder = [&](const std::string& id) {
+        return (received(id) ? extra : dir) / RuntimeConfigFile::PathFromUtf8(id);
+    };
+    // received code the player said yes to
+    const auto codeOk = IdList(std::getenv("DREAMBOUND_MODS_CODE_OK"));
+    if (const auto limit = SessionMods()) {
+        for (const auto& id : *limit) {
+            if (std::find(enabledIds.begin(), enabledIds.end(), id) == enabledIds.end() &&
+                fs::is_regular_file(folder(id) / "mod.toml", ec)) {
+                RT_LOGF(RT_TAG_MOD, "%s: on for this online session\n", id.c_str());
+                enabledIds.push_back(id);
+            }
+        }
+    }
+
     std::vector<Mod> mods;
     for (const auto& id : enabledIds) {
         Mod mod;
-        if (ReadMod(dir / RuntimeConfigFile::PathFromUtf8(id), mod)) {
+        if (ReadMod(folder(id), mod)) {
+            if (received(id) && (mod.id != id || (KindFlags(mod) & WC_MOD_CODE &&
+                                                  std::find(codeOk.begin(), codeOk.end(), id) == codeOk.end()))) {
+                RT_LOGF(RT_TAG_MOD, "%s: received mod with code nobody agreed to, refused\n", id.c_str());
+                continue;
+            }
             mods.push_back(std::move(mod));
         }
+    }
+
+    if (const auto limit = SessionMods()) {
+        const auto place = [&](const Mod& m) { return std::find(limit->begin(), limit->end(), m.id) - limit->begin(); };
+        std::vector<Mod> allowed;
+        for (auto& mod : mods) {
+            if (place(mod) < static_cast<std::ptrdiff_t>(limit->size())) {
+                allowed.push_back(std::move(mod));
+            } else {
+                RT_LOGF(RT_TAG_MOD, "%s: off for this online session\n", mod.id.c_str());
+            }
+        }
+        std::stable_sort(allowed.begin(), allowed.end(), [&](const Mod& a, const Mod& b) { return place(a) < place(b); });
+        mods = std::move(allowed);
     }
 
     const auto enabled = [&](const std::string& id) {
@@ -550,13 +634,37 @@ std::vector<Mod> ActiveMods(const fs::path& dir, const std::string& game) {
     return active;
 }
 
+void ListInstalled(const fs::path& dir, const std::vector<Mod>& active, const std::string& game) {
+    const auto add = [](const Mod& mod, uint32_t on) {
+        g_installed.push_back(
+            {mod.id, mod.name, mod.version, RuntimeConfigFile::PathToUtf8(mod.root), on | KindFlags(mod)});
+    };
+    for (const Mod& mod : active) {
+        add(mod, WC_MOD_ON);
+    }
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+        Mod mod;
+        if (!fs::is_regular_file(entry.path() / "mod.toml", ec) || !ReadMod(entry.path(), mod) ||
+            RuntimeConfigFile::PathToUtf8(entry.path().filename()) != mod.id ||
+            (!mod.game.empty() && !game.empty() && mod.game != game) ||
+            std::any_of(active.begin(), active.end(), [&](const Mod& m) { return m.id == mod.id; })) {
+            continue;
+        }
+        add(mod, 0);
+    }
+}
+
 std::vector<fs::path> g_textureRoots;
 
 } // namespace
 
 void LoadEnabled() {
     const std::string game = CurrentGameId();
-    const auto active = ActiveMods(RuntimeConfigFile::ApplicationDataDirectory() / "mods", game);
+    const fs::path modsDir = RuntimeConfigFile::ApplicationDataDirectory() / "mods";
+    const auto active = ActiveMods(modsDir, game);
+    // before any mod starts, they may ask right away
+    ListInstalled(modsDir, active, game);
 
     // riivolution code patches can't run, mods with [code] are exempt
     if (!game.empty()) {

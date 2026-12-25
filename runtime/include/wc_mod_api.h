@@ -78,6 +78,20 @@ enum {
 // rank: hook priority, then modlist order (later wins)
 #define WC_HOOK_YIELD 1u
 
+// WcModEntry flags
+#define WC_MOD_ON 1u
+// has a code library
+#define WC_MOD_CODE 2u
+// has disc files, can move game memory around
+#define WC_MOD_FILES 4u
+typedef struct WcModEntry {
+    const char* id;
+    const char* name;
+    const char* version;
+    const char* root; // utf-8
+    uint32_t flags;
+} WcModEntry;
+
 struct WcModInfo;
 // imgui subset for menu_add, 1 = clicked/changed
 typedef struct WcUi {
@@ -156,6 +170,8 @@ typedef struct WcModApi {
     uint32_t (*menu_add)(const struct WcModInfo* self, const char* label, WcMenuFn fn, void* user);
     // gamepad pointer, replaces the c stick mapping, null fn hands it back; last mod wins
     int (*pointer_source_set)(const struct WcModInfo* self, WcPointerFn fn, void* user);
+    // every installed mod, running ones first in load order, 0 = past the end
+    int (*mod_get)(uint32_t index, WcModEntry* out);
 } WcModApi;
 
 typedef struct WcModInfo {
