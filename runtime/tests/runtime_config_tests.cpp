@@ -1,5 +1,6 @@
 #include "runtime_config.h"
 
+#include <cstdlib>
 #include <iostream>
 #include <optional>
 #include <sstream>
@@ -34,6 +35,24 @@ bool SetsOffset(const std::string& original, const char* message) {
 } // namespace
 
 int main() {
+    {
+        const auto data = std::filesystem::temp_directory_path() / RuntimeConfigFile::PathFromUtf8("launcher d\xc3\xa4ta");
+        if (!Require(!RuntimeConfigFile::LauncherDataDirectory(), "a launcher folder appeared without one being set")) return 1;
+#ifdef _WIN32
+        _wputenv_s(L"RECOMPLAUNCHER_DATA", L"");
+#else
+        setenv("RECOMPLAUNCHER_DATA", "", 1);
+#endif
+        if (!Require(!RuntimeConfigFile::LauncherDataDirectory(), "an empty launcher folder was used")) return 1;
+#ifdef _WIN32
+        _wputenv_s(L"RECOMPLAUNCHER_DATA", data.c_str());
+#else
+        setenv("RECOMPLAUNCHER_DATA", data.c_str(), 1);
+#endif
+        if (!Require(RuntimeConfigFile::LauncherDataDirectory() == data &&
+                         RuntimeConfigFile::ApplicationDataDirectory() == data / "UserData",
+                     "the launcher's folder was not used")) return 1;
+    }
     {
         std::istringstream input("[video]\nframe_interpolation_fps = 240\n");
         const RuntimeUserConfig config = RuntimeConfigFile::ParseConfig(input, "interp240.toml");
