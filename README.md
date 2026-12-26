@@ -4,6 +4,8 @@ Static recompilation of Kirby's Return to Dream Land (Wii) that runs on Linux an
 
 Built on [WiiCompiled](https://github.com/patchzyy/Wiicompiled), the Mario Kart Wii recomp.
 
+<a href="https://recomplauncher.com/game/dreambound"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 ## How Do I Play?
 
 [Let's just cut to the chase, shall we?](https://expansionpak.github.io/dreambound-docs/)
