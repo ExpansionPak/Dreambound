@@ -2,6 +2,7 @@
 
 mod controls;
 mod gamepad;
+mod headless;
 mod music;
 mod pads;
 mod mods;
@@ -27,13 +28,28 @@ fn main() -> iced::Result {
         unsafe { std::env::set_var("WGPU_BACKEND", "vulkan,dx12,metal") };
     }
     let mut install_arg = None;
+    let (mut prepare, mut play, mut image, mut without) = (false, false, None, Vec::new());
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        if arg == "--install" {
-            install_arg = args.next().map(PathBuf::from);
+        match arg.as_str() {
+            "--install" => install_arg = args.next().map(PathBuf::from),
+            // for launchers: set up the disc or start the game, without our window
+            "--prepare" => prepare = true,
+            "--play" => play = true,
+            "--game" => image = args.next().map(PathBuf::from),
+            a => match a.strip_prefix("--without-mod=") {
+                Some(id) => without.push(id.to_string()),
+                None => image = a.strip_prefix("--game=").map(PathBuf::from).or(image),
+            },
         }
     }
     let found = install::find_install(install_arg);
+    if prepare {
+        std::process::exit(headless::prepare(found.as_ref(), image.as_deref()));
+    }
+    if play {
+        std::process::exit(headless::play(found.as_ref(), &without));
+    }
     let mut app = iced::application(move || App::boot(found.clone()), App::update, App::view)
         .title("Dreambound")
         .theme(|_: &App| skin::theme())
@@ -147,7 +163,7 @@ impl App {
 
     fn set_install(&mut self, install: Install) {
         self.mods = Some(mods::Mods::new(Paths::for_install(&install)));
-        self.updates = Some(updates::Updates::new(install.clone()));
+        self.updates = (!install::launcher_updates()).then(|| updates::Updates::new(install.clone()));
         self.controls.set_install(install.clone());
         self.music = install.config_bool("launcher", "music").unwrap_or(true);
         self.install = Some(install);
@@ -579,6 +595,18 @@ impl App {
             let tone = if Some(c) == current { Tone::Gold } else { Tone::Ghost };
             channels = channels.push(skin::small(c.to_string(), tone, Some(Message::Updates(updates::Msg::SetChannel(c)))));
         }
+        let channels: Element<'_, Message> = match current {
+            Some(_) => row![
+                pop("Update channel", 17.0, skin::BAND_TEXT),
+                container(channels).padding(4).style(|_: &Theme| container::Style::default()
+                    .background(Color::from_rgba8(0xff, 0xff, 0xff, 0.75))
+                    .border(iced::Border { color: Color::from_rgb8(0xf2, 0xc9, 0x4c), width: 2.0, radius: 19.0.into() })),
+            ]
+            .spacing(12)
+            .align_y(Center)
+            .into(),
+            None => pop("RecompLauncher keeps this up to date", 17.0, skin::BAND_TEXT).into(),
+        };
         let mut foot = row![skin::star::<Message>(true, 24.0), skip("Changes apply the next time the game starts.", 14.0, skin::BROWN)]
             .spacing(8)
             .align_y(Center);
@@ -607,10 +635,7 @@ impl App {
                 184.0,
                 924.0,
                 row![
-                    pop("Update channel", 17.0, skin::BAND_TEXT),
-                    container(channels).padding(4).style(|_: &Theme| container::Style::default()
-                        .background(Color::from_rgba8(0xff, 0xff, 0xff, 0.75))
-                        .border(iced::Border { color: Color::from_rgb8(0xf2, 0xc9, 0x4c), width: 2.0, radius: 19.0.into() })),
+                    channels,
                     // takes what is left, the button keeps its size
                     online,
                     // controls moved off Home in DX's layout, so they're reached from here

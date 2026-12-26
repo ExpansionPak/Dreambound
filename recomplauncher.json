@@ -1,0 +1,216 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Dreambound",
+  "repo": "ExpansionPak/Dreambound",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your disc of Kirby's Return to Dream Land, US version (.iso, .wbfs, .rvz, .wia, .ciso, .gcz)",
+      "help": "SUKE01. It's unpacked once, then the game plays without it.",
+      "role": "game",
+      "formats": [{ "type": "file", "extensions": ["iso", "wbfs", "rvz", "wia", "ciso", "gcz"] }],
+      "check": { "ids": ["SUKE01"] }
+    }
+  ],
+  "prepare": {
+    "program": ["Dreambound.exe", "Dreambound"],
+    "args": ["--prepare", "--game={input:game}"],
+    "label": "Unpacking your disc",
+    "done": ["{data}/game/DATA/copy.txt"],
+    "keeps_copy": true
+  },
+  "start": {
+    "program": ["Dreambound.exe", "Dreambound"],
+    "args": ["--play"],
+    "opens": "game"
+  },
+  "exit_codes": {
+    "20": "The disc isn't set up yet. Set the game up again on its page."
+  },
+  "handles_discord_presence": true,
+  "system": {
+    "linux": { "glibc": "2.35" },
+    "notes": "The game needs Vulkan, or DirectX 12 on Windows."
+  },
+  "config": [
+    { "id": "main", "format": "toml", "file": [{ "path": "{data}/UserData/Config.toml" }] }
+  ],
+  "saves": ["{data}/UserData/NAND", "{data}/UserData/Config.toml", "{data}/UserData/*.controller", "{data}/UserData/keyboard_bindings.dat"],
+  "folders": {
+    "game": [{ "path": "{data}/game" }],
+    "mods": [{ "path": "{data}/UserData/mods" }],
+    "logs": [{ "path": "{data}/UserData/Logs" }]
+  },
+  "actions": [
+    { "id": "mods", "label": "Open Mods Folder", "help": "The game only loads the mods that modlist.toml in this folder turns on.", "open": "mods" },
+    { "id": "logs", "label": "Open Logs Folder", "help": "One log and one folder for each run, kept for 4 days.", "open": "logs" }
+  ],
+  "settings": [
+    {
+      "id": "display_mode", "label": "Display Mode", "group": "Display",
+      "choices": [
+        { "label": "Windowed", "set": { "video/display_mode": "\"windowed\"" } },
+        { "label": "Borderless Fullscreen", "set": { "video/display_mode": "\"borderless\"" } },
+        { "label": "Exclusive Fullscreen", "set": { "video/display_mode": "\"exclusive\"" } }
+      ],
+      "defaults": { "video/display_mode": "\"windowed\"" }
+    },
+    {
+      "id": "resolution", "label": "Resolution", "group": "Display",
+      "help": "What the game draws at. 640x528 is the Wii's own.",
+      "choices": [
+        { "label": "Match Window", "set": { "video/resolution_multiplier": "0.0" } },
+        { "label": "Native (640x528)", "set": { "video/resolution_multiplier": "1.0" } },
+        { "label": "1.5x (960x792)", "set": { "video/resolution_multiplier": "1.5" } },
+        { "label": "2x (1280x1056)", "set": { "video/resolution_multiplier": "2.0" } },
+        { "label": "3x (1920x1584)", "set": { "video/resolution_multiplier": "3.0" } },
+        { "label": "4x (2560x2112)", "set": { "video/resolution_multiplier": "4.0" } },
+        { "label": "6x (3840x3168)", "set": { "video/resolution_multiplier": "6.0" } },
+        { "label": "8x (5120x4224)", "set": { "video/resolution_multiplier": "8.0" } }
+      ],
+      "defaults": { "video/resolution_multiplier": "1.0" }
+    },
+    {
+      "id": "aspect", "label": "Aspect Ratio", "group": "Display",
+      "choices": [
+        { "label": "16:9", "set": { "video/widescreen": "true" } },
+        { "label": "4:3", "set": { "video/widescreen": "false" } }
+      ],
+      "defaults": { "video/widescreen": "true" }
+    },
+    {
+      "id": "vsync", "label": "VSync", "group": "Display",
+      "choices": [
+        { "label": "Off", "set": { "video/vsync": "false" } },
+        { "label": "On", "set": { "video/vsync": "true" } }
+      ],
+      "defaults": { "video/vsync": "false" }
+    },
+    {
+      "id": "show_fps", "label": "Show FPS", "group": "Display",
+      "choices": [
+        { "label": "Off", "set": { "video/show_fps": "false" } },
+        { "label": "On", "set": { "video/show_fps": "true" } }
+      ],
+      "defaults": { "video/show_fps": "true" }
+    },
+    {
+      "id": "graphics_api", "label": "Graphics API", "group": "Display",
+      "help": "Direct3D 12 is only on Windows. Linux always uses Vulkan.",
+      "choices": [
+        { "label": "Auto", "set": { "video/graphics_api": "\"auto\"" } },
+        { "label": "Direct3D 12", "set": { "video/graphics_api": "\"d3d12\"" } },
+        { "label": "Vulkan", "set": { "video/graphics_api": "\"vulkan\"" } }
+      ],
+      "defaults": { "video/graphics_api": "\"auto\"" }
+    },
+    {
+      "id": "window_title", "label": "Window Title", "group": "Display", "advanced": true,
+      "choices": [
+        { "label": "Dreambound", "set": { "video/window_title": "\"dreambound\"" } },
+        { "label": "Kirby's Return to Dream Land", "set": { "video/window_title": "\"kirby\"" } }
+      ],
+      "defaults": { "video/window_title": "\"dreambound\"" }
+    },
+    {
+      "id": "volume", "label": "Volume", "group": "Sound",
+      "slider": { "key": "audio/volume", "min": 0, "max": 1, "step": 0.05, "format": "%.2f" },
+      "defaults": { "audio/volume": "1.0" }
+    },
+    {
+      "id": "background_input", "label": "Background Input", "group": "Options",
+      "help": "Controllers keep working while another window is in front.",
+      "choices": [
+        { "label": "Off", "set": { "input/background_input": "false" } },
+        { "label": "On", "set": { "input/background_input": "true" } }
+      ],
+      "defaults": { "input/background_input": "false" }
+    },
+    {
+      "id": "precompile", "label": "Compile Shaders First", "group": "Options",
+      "help": "Less stutter while playing. The first start takes longer.",
+      "choices": [
+        { "label": "Off", "set": { "video/precompile_shaders": "false" } },
+        { "label": "On", "set": { "video/precompile_shaders": "true" } }
+      ],
+      "defaults": { "video/precompile_shaders": "false" }
+    },
+    {
+      "id": "discord", "label": "Discord Status", "group": "Options",
+      "help": "Shows what you're playing on Discord.",
+      "choices": [
+        { "label": "On", "set": { "discord/enabled": "true" } },
+        { "label": "Off", "set": { "discord/enabled": "false" } }
+      ],
+      "defaults": { "discord/enabled": "true" }
+    },
+    {
+      "id": "f10_menu", "label": "F10 Menu", "group": "Options",
+      "help": "Settings and controller mapping inside the game, on F10.",
+      "choices": [
+        { "label": "Off", "set": { "video/f10_menu": "false" } },
+        { "label": "On", "set": { "video/f10_menu": "true" } }
+      ],
+      "defaults": { "video/f10_menu": "false" }
+    },
+    {
+      "id": "record_inputs", "label": "Record Inputs", "group": "Options", "advanced": true,
+      "help": "So the developers can replay a crash you report.",
+      "choices": [
+        { "label": "On", "set": { "debug/record_inputs": "true" } },
+        { "label": "Off", "set": { "debug/record_inputs": "false" } }
+      ],
+      "defaults": { "debug/record_inputs": "true" }
+    },
+    {
+      "id": "debug_options", "label": "Debug Options", "group": "Options", "advanced": true,
+      "help": "Savestates on F5 and F7, and the debug overlay.",
+      "choices": [
+        { "label": "Off", "set": { "video/debug_options": "false" } },
+        { "label": "On", "set": { "video/debug_options": "true" } }
+      ],
+      "defaults": { "video/debug_options": "false" }
+    },
+    {
+      "id": "mod_netplay", "label": "Netplay", "group": "Mods", "in": "args",
+      "help": "Play online with up to 4 players. In a match everyone gets the host's mods.",
+      "choices": [
+        { "label": "On", "args": [] },
+        { "label": "Off", "args": ["--without-mod=netplay"] }
+      ]
+    },
+    {
+      "id": "mod_dreamkit", "label": "Dreamkit", "group": "Mods", "in": "args",
+      "help": "Other mods may need it. Rich Presence does.",
+      "choices": [
+        { "label": "On", "args": [] },
+        { "label": "Off", "args": ["--without-mod=dreamkit"] }
+      ]
+    },
+    {
+      "id": "mod_rich_presence", "label": "Rich Presence", "group": "Mods", "in": "args",
+      "help": "Your level and online players on Discord. Needs Dreamkit.",
+      "choices": [
+        { "label": "On", "args": [] },
+        { "label": "Off", "args": ["--without-mod=rich-presence"] }
+      ]
+    },
+    {
+      "id": "mod_skip_strap", "label": "Skip Strap Screen", "group": "Mods", "in": "args",
+      "help": "Skips the wrist strap screen when the game starts.",
+      "choices": [
+        { "label": "On", "args": [] },
+        { "label": "Off", "args": ["--without-mod=skip-strap"] }
+      ]
+    },
+    {
+      "id": "mod_kirby_hd", "label": "HD Character Textures", "group": "Mods", "in": "args",
+      "help": "Sharper character textures, by Cast.",
+      "choices": [
+        { "label": "On", "args": [] },
+        { "label": "Off", "args": ["--without-mod=kirby-hd"] }
+      ]
+    }
+  ]
+}
