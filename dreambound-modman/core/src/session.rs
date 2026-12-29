@@ -180,7 +180,14 @@ mod tests {
         os::adopt();
         let run = |then: &str| {
             let script = format!("setsid '{}' -c '{then}' & sleep 0.3; exit 0", exe.display());
-            stay(Command::new(&exe).args(["-c", &script]).spawn().unwrap(), &exe).unwrap()
+            // a process another test starts can still have it open for writing
+            let game = loop {
+                match Command::new(&exe).args(["-c", &script]).spawn() {
+                    Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => std::thread::sleep(std::time::Duration::from_millis(20)),
+                    game => break game.unwrap(),
+                }
+            };
+            stay(game, &exe).unwrap()
         };
         assert_eq!(run("sleep 1; exit 7"), 7);
         assert_eq!(run("sleep 1; kill -SEGV $$"), 139);

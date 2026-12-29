@@ -493,6 +493,7 @@ pub fn install_shipped(mods_dir: &Path, shipped: &Path) -> Result<()> {
         Err(e) => return Err(e).with_context(|| format!("can't read {}", shipped.display())),
     };
     let index: Index = toml::from_str(&text).with_context(|| format!("bad index.toml in {}", shipped.display()))?;
+    crate::restore(mods_dir);
     seed(mods_dir)?;
     for entry in index.mods.into_iter().filter(|e| valid_id(&e.id)) {
         let there = mods_dir.join(&entry.id);
@@ -731,6 +732,63 @@ mod tests {
         fs::write(shipped.join("netplay-1.3.zip"), b"x").unwrap();
         assert!(install_shipped(&mods, &shipped).is_err());
         assert_eq!(read("netplay/x.so"), "1.2");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // the download still has the old one when Dreambound itself is updated
+    #[test]
+    fn an_older_shipped_one_never_wins() {
+        let dir = std::env::temp_dir().join(format!("dreambound-older-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (mods, shipped) = (dir.join("mods"), dir.join("stock-mods"));
+        fs::create_dir_all(&shipped).unwrap();
+        let make = |version: &str| {
+            let asset = format!("netplay-{version}.zip");
+            let mut zip = zip::ZipWriter::new(fs::File::create(shipped.join(&asset)).unwrap());
+            let toml = format!("id = \"netplay\"\nversion = \"{version}\"\nkeep = [\"netplay.txt\"]\n[code]\nlinux = \"x.so\"\nwindows = \"x.dll\"\n");
+            for (name, text) in [("mod.toml", toml.as_str()), ("x.so", version), ("x.dll", version), ("netplay.txt", "")] {
+                zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+                std::io::Write::write_all(&mut zip, text.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+            let sha256: String = Sha256::digest(fs::read(shipped.join(&asset)).unwrap()).iter().map(|b| format!("{b:02x}")).collect();
+            let index = format!("[[mod]]\nid = \"netplay\"\nversion = \"{version}\"\nasset = \"{asset}\"\nsha256 = \"{sha256}\"\n");
+            let remote = Remote {
+                repo: STOCK_REPO.into(),
+                id: Some("netplay".into()),
+                name: "Netplay".into(),
+                version: version.into(),
+                description: String::new(),
+                tag: STOCK_TAG.into(),
+                file: asset.clone(),
+                asset: String::new(),
+                sha256: Some(sha256),
+            };
+            (index, remote, shipped.join(asset))
+        };
+        let ship = |version: &str| {
+            fs::write(shipped.join("index.toml"), make(version).0).unwrap();
+            install_shipped(&mods, &shipped).unwrap();
+        };
+        let have = || fs::read_to_string(mods.join("netplay/x.so")).unwrap();
+
+        ship("0.3.2");
+        crate::set_online_name(&mods, "Bob").unwrap();
+        // what a start does when there's a newer one. 0.3.10 is newer than 0.3.9 too
+        let (_, remote, zip) = make("0.3.10");
+        install_zip(&mods, &remote, &zip, false).unwrap();
+        for older in ["0.3.2", "0.3.9"] {
+            ship(older);
+            assert_eq!(have(), "0.3.10");
+        }
+        // killed while it was replaced: the newer one counts, not that its place is empty
+        fs::rename(mods.join("netplay"), mods.join(".old-netplay")).unwrap();
+        ship("0.3.2");
+        assert_eq!(have(), "0.3.10");
+        assert_eq!(crate::online_name(&mods).as_deref(), Some("Bob"));
+        ship("0.4.0");
+        assert_eq!(have(), "0.4.0");
+        assert_eq!(crate::online_name(&mods).as_deref(), Some("Bob"));
         let _ = fs::remove_dir_all(&dir);
     }
 
