@@ -1,5 +1,5 @@
 # the stock mods that go in our downloads, index.toml of https://github.com/ExpansionPak/Dreambound-mods/releases/tag/mods
-# for newer ones copy it from there again and add new mods to the settings in recomplauncher.json
+# for newer ones copy it from there again
 [[mod]]
 id = "dreamkit"
 name = "Dreamkit"
