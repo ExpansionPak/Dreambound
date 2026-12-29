@@ -57,7 +57,7 @@ fn main() -> iced::Result {
     for font in skin::FONTS {
         app = app.font(font);
     }
-    app.window(window::Settings {
+    let result = app.window(window::Settings {
             #[cfg(target_os = "linux")]
             platform_specific: window::settings::PlatformSpecific {
                 application_id: "dreambound".to_owned(),
@@ -68,7 +68,14 @@ fn main() -> iced::Result {
         .subscription(App::subscription)
         .window_size((skin::WIDTH, skin::HEIGHT))
         .resizable(false)
-        .run()
+        .run();
+    if result.is_ok() && install::by_launcher() {
+        // it watches us, not the game
+        let code = modman_core::session::finish();
+        modman_core::remote::last_install();
+        std::process::exit(code);
+    }
+    result
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +109,7 @@ pub enum Message {
     SetDebugOptions(bool),
     SetMusic(bool),
     SetOnlineName(String),
+    GameClosed(i32),
 }
 
 struct App {
@@ -121,6 +129,8 @@ struct App {
     // Play was pressed while the stock mods still update
     play_next: bool,
     game: Option<Child>,
+    // the same when RecompLauncher started us, see session::start
+    in_session: bool,
     game_checked: Instant,
     // not empty: the game can't run on this cpu
     missing_cpu: Vec<&'static str>,
@@ -154,6 +164,7 @@ impl App {
             online_name: None,
             play_next: false,
             game: None,
+            in_session: false,
             game_checked: Instant::now(),
             missing_cpu: modman_core::missing_cpu_features(),
         };
@@ -173,7 +184,7 @@ impl App {
     }
 
     fn startup(&mut self) -> Task<Message> {
-        let start = if install::by_launcher() { mods::Mods::update_stock } else { mods::Mods::startup };
+        let start = if install::by_launcher() && !self.in_session { mods::Mods::update_stock } else { mods::Mods::startup };
         let mods = self.mods.as_mut().map(start).unwrap_or_else(Task::none);
         let updates = self.updates.as_mut().map(|u| u.check()).unwrap_or_else(Task::none);
         Task::batch([mods, updates])
@@ -190,19 +201,22 @@ impl App {
                 self.game = None;
             }
         }
-        music::set_playing(self.music && self.game.is_none());
+        music::set_playing(self.music && self.game.is_none() && !self.in_session);
     }
 
-    fn play(&mut self) {
-        let Some(install) = &self.install else { return };
+    fn play(&mut self) -> Task<Message> {
+        let Some(install) = &self.install else { return Task::none() };
         if !install.disc_ready() {
             self.status = "The disc isn't set up yet.".into();
-            return;
+            return Task::none();
         }
         if self.mods.as_ref().is_some_and(|m| m.updating_stock()) {
             self.status = "Updating the mods first...".into();
             self.play_next = true;
-            return;
+            return Task::none();
+        }
+        if install::by_launcher() {
+            return self.play_in_session(Paths::for_install(install));
         }
         self.status = match modman_core::launch_child(&Paths::for_install(install)) {
             Ok(child) => {
@@ -211,6 +225,21 @@ impl App {
             }
             Err(e) => format!("Couldn't start the game: {e:#}"),
         };
+        Task::none()
+    }
+
+    fn play_in_session(&mut self, paths: Paths) -> Task<Message> {
+        if self.in_session {
+            return Task::none();
+        }
+        let (send, closed) = iced::futures::channel::oneshot::channel();
+        if let Err(e) = modman_core::session::start(&paths, move |code| { let _ = send.send(code); }) {
+            self.status = format!("Couldn't start the game: {e:#}");
+            return Task::none();
+        }
+        self.in_session = true;
+        self.status = "Game started.".into();
+        Task::perform(closed, |code| Message::GameClosed(code.unwrap_or(1)))
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -234,9 +263,7 @@ impl App {
                     Some(Outcome::Play(i)) => {
                         self.wizard = None;
                         self.set_install(i);
-                        let task = self.startup();
-                        self.play();
-                        return task;
+                        return Task::batch([self.startup(), self.play()]);
                     }
                     Some(Outcome::Abort) => {
                         self.wizard = None;
@@ -252,7 +279,7 @@ impl App {
                     let task = m.update(msg);
                     if self.play_next && !m.updating_stock() {
                         self.play_next = false;
-                        self.play();
+                        return Task::batch([task, self.play()]);
                     }
                     return task;
                 }
@@ -274,7 +301,15 @@ impl App {
                     m.reload();
                 }
             }
-            Message::Play => self.play(),
+            Message::Play => return self.play(),
+            Message::GameClosed(code) => {
+                self.in_session = false;
+                self.status = String::new();
+                if code != 0 {
+                    // it crashed, main passes the code on and RecompLauncher shows what happened
+                    return iced::exit();
+                }
+            }
             Message::Quit => return iced::exit(),
             Message::Point(i) => self.pointed = i,
             Message::Open(path) => mods::open_path(&path),

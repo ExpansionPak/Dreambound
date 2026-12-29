@@ -1,6 +1,7 @@
 use crate::skin::{self, Tone, at, boxed, pop, skip};
 use iced::widget::{button, column, container, row, scrollable, space, stack, text, text_input};
 use iced::{Center, Color, Element, Fill, Subscription, Task, event, time, window};
+use modman_core::install;
 use modman_core::remote::{self, Check, Remote};
 use modman_core::{CodeMod, Fingerprint, ModInfo, Mods as ModList, Paths, fingerprint};
 use std::path::{Path, PathBuf};
@@ -106,7 +107,7 @@ impl Mods {
             });
             said.join(". ")
         };
-        Task::perform(blocking(job), |s| crate::Message::Mods(Msg::StockUpdated(s)))
+        Task::perform(detached(job), |s| crate::Message::Mods(Msg::StockUpdated(s)))
     }
 
     pub fn updating_stock(&self) -> bool {
@@ -115,7 +116,9 @@ impl Mods {
 
     fn start_check(&mut self) -> Task<crate::Message> {
         let dir = self.paths.mods_dir.clone();
-        Task::perform(blocking(move || remote::check(&dir)), |c| crate::Message::Mods(Msg::Checked(c)))
+        let job = move || remote::check(&dir);
+        let done = |c| crate::Message::Mods(Msg::Checked(c));
+        if install::by_launcher() { Task::perform(detached(job), done) } else { Task::perform(blocking(job), done) }
     }
 
     fn run(&mut self, label: &str, job: impl FnOnce() -> anyhow::Result<Vec<String>> + Send + 'static) -> Task<crate::Message> {
@@ -607,6 +610,16 @@ impl Mods {
 
 pub async fn blocking<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> T {
     tokio::task::spawn_blocking(job).await.expect("worker panicked")
+}
+
+// the window waits for the blocking ones when it closes, up to a minute with a bad connection.
+// RecompLauncher would show the game as running until then
+async fn detached<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> T {
+    let (send, done) = iced::futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(job());
+    });
+    done.await.expect("worker panicked")
 }
 
 pub fn open_path(path: &Path) {

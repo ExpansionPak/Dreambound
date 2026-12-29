@@ -4,12 +4,37 @@ use crate::{Paths, launch_child};
 use anyhow::Result;
 use std::path::Path;
 use std::process::{Child, ExitStatus};
+use std::sync::Mutex;
+use std::thread::JoinHandle;
+
+// the one our window started
+static GAME: Mutex<Option<JoinHandle<i32>>> = Mutex::new(None);
 
 /// starts the game, returns the exit code of the last process it became
 pub fn play(paths: &Paths) -> Result<i32> {
     os::adopt();
     let game = launch_child(paths)?;
     stay(game, paths.game_exe.as_deref().unwrap_or(Path::new("")))
+}
+
+/// like `play` for our window, that stays open meanwhile. closed gets the exit code
+pub fn start(paths: &Paths, closed: impl FnOnce(i32) + Send + 'static) -> Result<()> {
+    os::adopt();
+    let game = launch_child(paths)?;
+    let exe = paths.game_exe.clone().unwrap_or_default();
+    let stays = std::thread::spawn(move || {
+        let code = stay(game, &exe).unwrap_or(1);
+        closed(code);
+        code
+    });
+    *GAME.lock().unwrap() = Some(stays);
+    Ok(())
+}
+
+/// for when our window closed: stays until the game closes too, returns the exit code of the last one
+pub fn finish() -> i32 {
+    let game = GAME.lock().unwrap().take();
+    game.map_or(0, |g| g.join().unwrap_or(1))
 }
 
 fn stay(mut game: Child, exe: &Path) -> Result<i32> {

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 use ureq::ResponseExt;
@@ -18,6 +19,8 @@ const STOCK_TAG: &str = "mods";
 const REPOS_FILE: &str = "repos.toml";
 const SOURCE_FILE: &str = ".source.toml";
 const DOWNLOADS: &str = ".downloads";
+// held while a mod is put in its place
+static INSTALLING: Mutex<()> = Mutex::new(());
 // how long a start waits for the list of our mods, and after that for the new ones
 const LIST_WAIT: Duration = Duration::from_secs(10);
 const DOWNLOAD_WAIT: Duration = Duration::from_secs(20);
@@ -418,6 +421,7 @@ fn get_zip(mods_dir: &Path, remote: &Remote) -> Result<PathBuf> {
 }
 
 fn install_zip(mods_dir: &Path, remote: &Remote, zip: &Path, code_ok: bool) -> Result<String> {
+    let _one = INSTALLING.lock().unwrap_or_else(|e| e.into_inner());
     crate::restore(mods_dir);
     let mut mods = Mods::open(mods_dir)?;
     let old_id = remote.id.clone().or_else(|| {
@@ -455,6 +459,11 @@ fn install_zip(mods_dir: &Path, remote: &Remote, zip: &Path, code_ok: bool) -> R
     }
     mods.save()?;
     Ok(id)
+}
+
+/// before we close: waits for the mod that's being installed, and starts no other one
+pub fn last_install() {
+    std::mem::forget(INSTALLING.lock());
 }
 
 fn keep_files(folder: &Path) -> Vec<(String, Vec<u8>)> {
