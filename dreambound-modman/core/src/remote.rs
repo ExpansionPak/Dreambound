@@ -94,16 +94,16 @@ struct Asset {
     url: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct Index {
     #[serde(default, rename = "mod")]
     mods: Vec<IndexEntry>,
     // only read from our signed one
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     trusted: Vec<Trusted>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct IndexEntry {
     id: String,
     name: Option<String>,
@@ -232,6 +232,11 @@ fn parse_asset(name: &str) -> Option<(String, String)> {
 // latest release: index.toml if there is one, else <id>-<version>.zip assets, else one zip for the whole repo
 // ours has to be signed, seen = newest signed list so far
 pub fn fetch(repo: &str, seen: &mut Seen, mods_dir: Option<&Path>) -> Result<Vec<Remote>> {
+    fetch_list(repo, seen, mods_dir, false)
+}
+
+// whole: an error when the release doesn't have every zip on the list
+fn fetch_list(repo: &str, seen: &mut Seen, mods_dir: Option<&Path>, whole: bool) -> Result<Vec<Remote>> {
     let agent = agent();
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
     let mut plain = false;
@@ -283,6 +288,9 @@ pub fn fetch(repo: &str, seen: &mut Seen, mods_dir: Option<&Path>) -> Result<Vec
         if plain {
             let zips = index.mods.iter().filter(|e| !e.asset.contains(['/', '\\', '?', '#']));
             release.assets.extend(zips.map(|e| Asset { name: e.asset.clone(), url: plain_link(repo, &tag, &e.asset) }));
+        }
+        if let Some(e) = index.mods.iter().find(|e| whole && !release.assets.iter().any(|a| a.name == e.asset)) {
+            bail!("{repo}: {} is on the list but not in the release", e.asset);
         }
         if let Some(dir) = mods_dir.filter(|_| official(repo)) {
             trusted::save(dir, &index.trusted)?;
@@ -527,6 +535,25 @@ pub fn install_shipped(mods_dir: &Path, shipped: &Path) -> Result<()> {
         install_zip(mods_dir, &remote, &zip, false)?;
     }
     Ok(())
+}
+
+/// for our build: all mods on our signed list, as the folder install_shipped reads
+pub fn ship(to: &Path) -> Result<()> {
+    ship_mods(to, fetch_list(STOCK_REPO, &mut Seen::default(), None, true)?)
+}
+
+fn ship_mods(to: &Path, remotes: Vec<Remote>) -> Result<()> {
+    if remotes.is_empty() {
+        bail!("there are no mods on the list");
+    }
+    fs::create_dir_all(to)?;
+    let mut index = Index { mods: Vec::new(), trusted: Vec::new() };
+    for r in remotes {
+        download(&r, &to.join(&r.file)).with_context(|| r.file.clone())?;
+        let id = r.id.context("a mod without an id")?;
+        index.mods.push(IndexEntry { id, name: Some(r.name), version: r.version, description: Some(r.description), asset: r.file, sha256: r.sha256 });
+    }
+    Ok(fs::write(to.join("index.toml"), toml::to_string(&index)?)?)
 }
 
 enum Step {
@@ -937,6 +964,53 @@ mod tests {
         assert!(said.contains("netplay stays at 1") && said.contains("updated skip-strap from 1 to 2"), "{said}");
         assert!(run(vec![update("netplay", good.clone(), good.len(), &good)], vec![], false).contains("updated netplay"));
         assert_eq!(state(), ("2 2".to_string(), old.1, old.2));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // what our build puts in the downloads
+    #[test]
+    fn what_we_ship_installs() {
+        let dir = std::env::temp_dir().join(format!("dreambound-ship-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (mods, shipped) = (dir.join("mods"), dir.join("stock-mods"));
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, text) in [("mod.toml", "id = \"netplay\"\nversion = \"2\"\n[code]\nlinux = \"x.so\"\n"), ("x.so", "2")] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut zip, text.as_bytes()).unwrap();
+        }
+        let zip = zip.finish().unwrap().into_inner();
+        let remote = |sum: Option<&[u8]>| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let asset = format!("http://{}/x.zip", listener.local_addr().unwrap());
+            let body = zip.clone();
+            std::thread::spawn(move || {
+                let (mut to, _) = listener.accept().unwrap();
+                let _ = std::io::Read::read(&mut to, &mut [0; 4096]);
+                let _ = std::io::Write::write_all(&mut to, format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes());
+                let _ = std::io::Write::write_all(&mut to, &body);
+            });
+            Remote {
+                repo: STOCK_REPO.into(),
+                id: Some("netplay".into()),
+                name: "Netplay".into(),
+                version: "2".into(),
+                description: "Play \"online\"!".into(),
+                tag: STOCK_TAG.into(),
+                file: "netplay-2.zip".into(),
+                asset,
+                sha256: sum.map(|s| Sha256::digest(s).iter().map(|b| format!("{b:02x}")).collect()),
+            }
+        };
+        // never half: no list without its mods
+        for (bad, why) in [(vec![], "no mods"), (vec![remote(None)], "no checksum"), (vec![remote(Some(b"other"))], "match its checksum")] {
+            let e = format!("{:#}", ship_mods(&shipped, bad).unwrap_err());
+            assert!(e.contains(why), "{e}");
+            assert!(!shipped.join("index.toml").exists() && !shipped.join("netplay-2.zip").exists());
+        }
+        ship_mods(&shipped, vec![remote(Some(&zip))]).unwrap();
+        install_shipped(&mods, &shipped).unwrap();
+        assert_eq!(fs::read_to_string(mods.join("netplay/x.so")).unwrap(), "2");
+        assert!(Mods::open(&mods).unwrap().infos()[0].enabled);
         let _ = fs::remove_dir_all(&dir);
     }
 

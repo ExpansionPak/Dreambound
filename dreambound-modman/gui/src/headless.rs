@@ -40,6 +40,14 @@ pub fn prepare(install: Option<&Install>, image: Option<&Path>) -> i32 {
     0
 }
 
+/// for our build: downloads the stock mods into a folder, prepare installs them from there. returns the exit code
+pub fn fetch_stock_mods(to: &Path) -> i32 {
+    remote::ship(to).map(|()| 0).unwrap_or_else(|e| {
+        line(&format!("Couldn't get the stock mods: {e:#}"));
+        FAILED
+    })
+}
+
 /// updates our own mods, starts the game and stays until it closes, also through an online match, returns its exit code
 /// without: mods to leave out this time, modlist.toml stays as it is
 pub fn play(install: Option<&Install>, without: &[String]) -> i32 {

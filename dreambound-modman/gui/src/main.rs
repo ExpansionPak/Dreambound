@@ -33,6 +33,8 @@ fn main() -> iced::Result {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--install" => install_arg = args.next().map(PathBuf::from),
+            // for ci/build-inner.sh
+            "--fetch-stock-mods" => std::process::exit(headless::fetch_stock_mods(&PathBuf::from(args.next().unwrap_or_default()))),
             // for launchers: set up the disc or start the game, without our window
             "--prepare" => prepare = true,
             "--play" => play = true,
