@@ -49,16 +49,11 @@ pub fn fetch_stock_mods(to: &Path) -> i32 {
 }
 
 /// updates our own mods, starts the game and stays until it closes, also through an online match, returns its exit code
-/// without: mods to leave out this time, modlist.toml stays as it is
-pub fn play(install: Option<&Install>, without: &[String]) -> i32 {
+pub fn play(install: Option<&Install>) -> i32 {
     let Some(install) = install.filter(|i| i.disc_ready()) else {
         line("The disc isn't set up yet.");
         return NOT_SET_UP;
     };
-    if !without.is_empty() {
-        // the game reads it, and a match gets it from the game. nothing else runs yet
-        unsafe { std::env::set_var("DREAMBOUND_WITHOUT_MODS", without.join(",")) };
-    }
     let paths = Paths::for_install(install);
     remote::update_stock(&paths.mods_dir, |text| line(&text));
     modman_core::session::play(&paths).unwrap_or_else(|e| {
