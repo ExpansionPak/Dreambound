@@ -63,6 +63,8 @@ fn main() -> iced::Result {
                 application_id: "dreambound".to_owned(),
                 ..Default::default()
             },
+            // the same as Quit then, see leave
+            exit_on_close_request: !install::by_launcher(),
             ..Default::default()
         })
         .subscription(App::subscription)
@@ -134,6 +136,15 @@ struct App {
     game_checked: Instant,
     // not empty: the game can't run on this cpu
     missing_cpu: Vec<&'static str>,
+}
+
+// main stays with the game after this, and windows only takes a window away while its thread still runs.
+// so it's hidden first
+fn leave() -> Task<Message> {
+    if !install::by_launcher() {
+        return iced::exit();
+    }
+    window::latest().and_then(|id| window::set_mode(id, window::Mode::Hidden)).chain(iced::exit())
 }
 
 impl App {
@@ -307,10 +318,10 @@ impl App {
                 self.status = String::new();
                 if code != 0 {
                     // it crashed, main passes the code on and RecompLauncher shows what happened
-                    return iced::exit();
+                    return leave();
                 }
             }
-            Message::Quit => return iced::exit(),
+            Message::Quit => return leave(),
             Message::Point(i) => self.pointed = i,
             Message::Open(path) => mods::open_path(&path),
             Message::SetVideo(key, value) => {
@@ -409,6 +420,9 @@ impl App {
     fn subscription(&self) -> Subscription<Message> {
         // the background stars move all the time, so redraw every frame
         let mut subs = vec![window::frames().map(Message::Frame)];
+        if install::by_launcher() {
+            subs.push(window::close_requests().map(|_| Message::Quit));
+        }
         if self.wizard.is_none() {
             match self.tab {
                 Tab::Mods => {
