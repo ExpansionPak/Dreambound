@@ -573,6 +573,9 @@ fn install_steps(mods_dir: &Path, steps: &Receiver<Step>, list_wait: Duration, d
             return say("Stock mods: the download takes too long, starting with the ones that are here".into());
         };
         let done = zip.and_then(|zip| {
+            if !mods_dir.join(&update.id).is_dir() {
+                bail!("it was removed");
+            }
             let done = install_zip(mods_dir, &update.remote, &zip, false);
             let _ = fs::remove_file(&zip);
             done

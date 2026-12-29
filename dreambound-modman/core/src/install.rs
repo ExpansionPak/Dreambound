@@ -258,8 +258,8 @@ pub fn launcher_data() -> Option<PathBuf> {
     std::env::var_os("RECOMPLAUNCHER_DATA").filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
-/// RecompLauncher installs our updates, so we don't
-pub fn launcher_updates() -> bool {
+/// started by RecompLauncher: it installs our updates, so we don't
+pub fn by_launcher() -> bool {
     std::env::var_os("RECOMPLAUNCHER").is_some_and(|v| v == "1") || launcher_data().is_some()
 }
 

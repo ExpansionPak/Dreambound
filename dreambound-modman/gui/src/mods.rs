@@ -31,6 +31,7 @@ pub enum Msg {
     ShowGet(bool),
     CheckUpdates,
     Checked(Check),
+    StockUpdated(String),
     UpdateAll,
     UpdateOne(String),
     Get(Remote),
@@ -53,6 +54,7 @@ pub struct Mods {
     stamp: Fingerprint,
     check: Check,
     busy: Option<String>,
+    updating_stock: bool,
     show_get: bool,
     repo_input: String,
     risky: Option<(Pick, CodeMod)>,
@@ -71,6 +73,7 @@ impl Mods {
             stamp: Vec::new(),
             check: Check::default(),
             busy: None,
+            updating_stock: false,
             risky: None,
             show_get: false,
             repo_input: String::new(),
@@ -87,6 +90,27 @@ impl Mods {
     pub fn startup(&mut self) -> Task<crate::Message> {
         let _ = remote::seed(&self.paths.mods_dir);
         self.start_check()
+    }
+
+    /// RecompLauncher players get new versions of our own mods without asking, before the game starts
+    pub fn update_stock(&mut self) -> Task<crate::Message> {
+        let _ = remote::seed(&self.paths.mods_dir);
+        self.busy = Some("Updating the stock mods...".into());
+        self.updating_stock = true;
+        let dir = self.paths.mods_dir.clone();
+        let job = move || {
+            let mut said = Vec::new();
+            remote::update_stock(&dir, |text| {
+                crate::headless::line(&text);
+                said.push(text);
+            });
+            said.join(". ")
+        };
+        Task::perform(blocking(job), |s| crate::Message::Mods(Msg::StockUpdated(s)))
+    }
+
+    pub fn updating_stock(&self) -> bool {
+        self.updating_stock
     }
 
     fn start_check(&mut self) -> Task<crate::Message> {
@@ -168,6 +192,13 @@ impl Mods {
                     self.busy = None;
                 }
                 self.check = check;
+            }
+            Msg::StockUpdated(said) => {
+                self.busy = None;
+                self.updating_stock = false;
+                self.status = said;
+                self.reload();
+                return self.start_check();
             }
             Msg::UpdateAll if self.busy.is_none() => {
                 let dir = self.paths.mods_dir.clone();

@@ -118,6 +118,8 @@ struct App {
     music: bool,
     // None: no netplay mod
     online_name: Option<String>,
+    // Play was pressed while the stock mods still update
+    play_next: bool,
     game: Option<Child>,
     game_checked: Instant,
     // not empty: the game can't run on this cpu
@@ -150,6 +152,7 @@ impl App {
             settings_error: String::new(),
             music: true,
             online_name: None,
+            play_next: false,
             game: None,
             game_checked: Instant::now(),
             missing_cpu: modman_core::missing_cpu_features(),
@@ -163,14 +166,15 @@ impl App {
 
     fn set_install(&mut self, install: Install) {
         self.mods = Some(mods::Mods::new(Paths::for_install(&install)));
-        self.updates = (!install::launcher_updates()).then(|| updates::Updates::new(install.clone()));
+        self.updates = (!install::by_launcher()).then(|| updates::Updates::new(install.clone()));
         self.controls.set_install(install.clone());
         self.music = install.config_bool("launcher", "music").unwrap_or(true);
         self.install = Some(install);
     }
 
     fn startup(&mut self) -> Task<Message> {
-        let mods = self.mods.as_mut().map(|m| m.startup()).unwrap_or_else(Task::none);
+        let start = if install::by_launcher() { mods::Mods::update_stock } else { mods::Mods::startup };
+        let mods = self.mods.as_mut().map(start).unwrap_or_else(Task::none);
         let updates = self.updates.as_mut().map(|u| u.check()).unwrap_or_else(Task::none);
         Task::batch([mods, updates])
     }
@@ -193,6 +197,11 @@ impl App {
         let Some(install) = &self.install else { return };
         if !install.disc_ready() {
             self.status = "The disc isn't set up yet.".into();
+            return;
+        }
+        if self.mods.as_ref().is_some_and(|m| m.updating_stock()) {
+            self.status = "Updating the mods first...".into();
+            self.play_next = true;
             return;
         }
         self.status = match modman_core::launch_child(&Paths::for_install(install)) {
@@ -240,7 +249,12 @@ impl App {
             }
             Message::Mods(msg) => {
                 if let Some(m) = &mut self.mods {
-                    return m.update(msg);
+                    let task = m.update(msg);
+                    if self.play_next && !m.updating_stock() {
+                        self.play_next = false;
+                        self.play();
+                    }
+                    return task;
                 }
             }
             Message::Updates(msg) => {
