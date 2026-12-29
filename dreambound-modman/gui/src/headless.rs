@@ -3,6 +3,7 @@
 use modman_core::Paths;
 use modman_core::install::{self, Install};
 use modman_core::prepare::{self, WrongDisc};
+use modman_core::remote;
 use std::io::Write;
 use std::path::Path;
 
@@ -12,7 +13,7 @@ const FAILED: i32 = 1;
 const NOT_SET_UP: i32 = 20;
 
 // there may be nobody listening
-fn line(text: &str) {
+pub fn line(text: &str) {
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{text}").and_then(|()| out.flush());
 }
@@ -39,7 +40,7 @@ pub fn prepare(install: Option<&Install>, image: Option<&Path>) -> i32 {
     0
 }
 
-/// starts the game and stays until it closes, also through an online match, returns its exit code
+/// updates our own mods, starts the game and stays until it closes, also through an online match, returns its exit code
 /// without: mods to leave out this time, modlist.toml stays as it is
 pub fn play(install: Option<&Install>, without: &[String]) -> i32 {
     let Some(install) = install.filter(|i| i.disc_ready()) else {
@@ -51,6 +52,7 @@ pub fn play(install: Option<&Install>, without: &[String]) -> i32 {
         unsafe { std::env::set_var("DREAMBOUND_WITHOUT_MODS", without.join(",")) };
     }
     let paths = Paths::for_install(install);
+    remote::update_stock(&paths.mods_dir, |text| line(&text));
     modman_core::session::play(&paths).unwrap_or_else(|e| {
         line(&format!("Couldn't start the game: {e:#}"));
         FAILED

@@ -7,8 +7,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::path::Path;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
 use ureq::ResponseExt;
 
 pub const STOCK_REPO: &str = "ExpansionPak/Dreambound-mods";
@@ -16,6 +17,10 @@ pub const STOCK_REPO: &str = "ExpansionPak/Dreambound-mods";
 const STOCK_TAG: &str = "mods";
 const REPOS_FILE: &str = "repos.toml";
 const SOURCE_FILE: &str = ".source.toml";
+const DOWNLOADS: &str = ".downloads";
+// how long a start waits for the list of our mods, and after that for the new ones
+const LIST_WAIT: Duration = Duration::from_secs(10);
+const DOWNLOAD_WAIT: Duration = Duration::from_secs(20);
 
 #[derive(Default, Serialize, Deserialize)]
 struct ReposFile {
@@ -315,6 +320,10 @@ fn source_of(folder: &Path) -> Option<Source> {
 }
 
 pub fn check(mods_dir: &Path) -> Check {
+    check_repos(mods_dir, repos(mods_dir))
+}
+
+fn check_repos(mods_dir: &Path, repos: Vec<String>) -> Check {
     let mut out = Check::default();
     let installed: Vec<(String, String, String, Option<String>)> = Mods::open(mods_dir)
         .map(|m| m.infos())
@@ -329,7 +338,7 @@ pub fn check(mods_dir: &Path) -> Check {
         .collect();
     let mut seen = Seen::load(mods_dir);
     let before = seen.clone();
-    for repo in repos(mods_dir) {
+    for repo in repos {
         let remotes = match fetch(&repo, &mut seen, Some(mods_dir)) {
             Ok(r) => r,
             Err(e) => {
@@ -394,13 +403,18 @@ fn verify(remote: &Remote, file: &Path) -> Result<()> {
 
 // returns the mod id, CodeMod error = not ours, has code and code_ok is off
 pub fn install(mods_dir: &Path, remote: &Remote, code_ok: bool) -> Result<String> {
-    let downloads = mods_dir.join(".downloads");
-    fs::create_dir_all(&downloads)?;
-    let zip = downloads.join(&remote.file);
-    download(remote, &zip)?;
+    let zip = get_zip(mods_dir, remote)?;
     let result = install_zip(mods_dir, remote, &zip, code_ok);
     let _ = fs::remove_file(&zip);
     result
+}
+
+fn get_zip(mods_dir: &Path, remote: &Remote) -> Result<PathBuf> {
+    let downloads = mods_dir.join(DOWNLOADS);
+    fs::create_dir_all(&downloads)?;
+    let zip = downloads.join(&remote.file);
+    download(remote, &zip)?;
+    Ok(zip)
 }
 
 fn install_zip(mods_dir: &Path, remote: &Remote, zip: &Path, code_ok: bool) -> Result<String> {
@@ -503,6 +517,71 @@ pub fn install_shipped(mods_dir: &Path, shipped: &Path) -> Result<()> {
         install_zip(mods_dir, &remote, &zip, false)?;
     }
     Ok(())
+}
+
+enum Step {
+    List(Check),
+    Mod(Update, Result<PathBuf>),
+}
+
+/// before a start from a launcher: newer versions of our own mods that are installed, on or off.
+/// it doesn't wait long for the internet, and nothing gets replaced anymore once it's back.
+/// say: a line for the log
+pub fn update_stock(mods_dir: &Path, say: impl FnMut(String)) {
+    crate::restore(mods_dir);
+    // they took our page off the list
+    if !repos(mods_dir).iter().any(|r| official(r)) {
+        return;
+    }
+    // from a run that didn't wait for them
+    let _ = fs::remove_dir_all(mods_dir.join(DOWNLOADS));
+    let (send, steps) = channel();
+    let dir = mods_dir.to_path_buf();
+    // can hang for longer than we want to wait. it only downloads, and stops when nobody listens anymore
+    std::thread::spawn(move || {
+        let check = check_repos(&dir, vec![STOCK_REPO.into()]);
+        let mut updates = check.updates.clone();
+        // a match needs the same version on both sides, so that one can't wait
+        updates.sort_by_key(|u| u.id != "netplay");
+        if send.send(Step::List(check)).is_err() {
+            return;
+        }
+        for update in updates {
+            let zip = get_zip(&dir, &update.remote);
+            if send.send(Step::Mod(update, zip)).is_err() {
+                return;
+            }
+        }
+    });
+    install_steps(mods_dir, &steps, LIST_WAIT, DOWNLOAD_WAIT, say);
+}
+
+fn install_steps(mods_dir: &Path, steps: &Receiver<Step>, list_wait: Duration, download_wait: Duration, mut say: impl FnMut(String)) {
+    let check = match steps.recv_timeout(list_wait) {
+        Ok(Step::List(check)) => check,
+        _ => return say("Stock mods: no answer in time, starting with the ones that are here".into()),
+    };
+    if let Some(e) = check.errors.first() {
+        return say(format!("Stock mods: couldn't look for updates, starting with the ones that are here: {e}"));
+    }
+    if check.updates.is_empty() {
+        return say("Stock mods: up to date".into());
+    }
+    let end = Instant::now() + download_wait;
+    for _ in &check.updates {
+        let Ok(Step::Mod(update, zip)) = steps.recv_timeout(end.saturating_duration_since(Instant::now())) else {
+            return say("Stock mods: the download takes too long, starting with the ones that are here".into());
+        };
+        let done = zip.and_then(|zip| {
+            let done = install_zip(mods_dir, &update.remote, &zip, false);
+            let _ = fs::remove_file(&zip);
+            done
+        });
+        say(match done {
+            Ok(_) => format!("Stock mods: updated {} from {} to {}", update.id, update.from, update.remote.version),
+            Err(e) => format!("Stock mods: {} stays at {}: {e:#}", update.id, update.from),
+        });
+    }
 }
 
 #[cfg(test)]
@@ -695,6 +774,99 @@ mod tests {
             assert!(read("mod.toml").contains("\"2\""));
             assert_eq!(read("netplay.txt"), "name = Bob\n");
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // what --play does before the game starts, without the internet
+    #[test]
+    fn a_start_only_waits_so_long() {
+        let dir = std::env::temp_dir().join(format!("dreambound-start-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mods = dir.join("mods");
+        let toml = |id: &str, version: &str| format!("id = \"{id}\"\nversion = \"{version}\"\nkeep = [\"netplay.txt\"]\n[code]\nlinux = \"x.so\"\n");
+        for id in ["netplay", "skip-strap"] {
+            fs::create_dir_all(mods.join(id)).unwrap();
+            fs::write(mods.join(id).join("mod.toml"), toml(id, "1")).unwrap();
+            fs::write(mods.join(id).join("netplay.txt"), "name = Bob\n").unwrap();
+        }
+        let mut list = Mods::open(&mods).unwrap();
+        list.set_enabled("netplay", true).unwrap();
+        list.save().unwrap();
+
+        // a page that sends this and closes, or never sends the rest
+        let page = |body: Vec<u8>, size: usize| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/x.zip", listener.local_addr().unwrap());
+            std::thread::spawn(move || {
+                let (mut to, _) = listener.accept().unwrap();
+                let _ = std::io::Read::read(&mut to, &mut [0; 4096]);
+                let _ = std::io::Write::write_all(&mut to, format!("HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n").as_bytes());
+                let _ = std::io::Write::write_all(&mut to, &body);
+            });
+            url
+        };
+        let zip = |id: &str| {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            for (name, text) in [("mod.toml", toml(id, "2")), ("x.so", "2".into()), ("netplay.txt", String::new())] {
+                zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+                std::io::Write::write_all(&mut zip, text.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap().into_inner()
+        };
+        let update = |id: &str, body: Vec<u8>, size: usize, sum: &[u8]| Update {
+            id: id.into(),
+            name: id.into(),
+            from: "1".into(),
+            remote: Remote {
+                repo: STOCK_REPO.into(),
+                id: Some(id.into()),
+                name: id.into(),
+                version: "2".into(),
+                description: String::new(),
+                tag: STOCK_TAG.into(),
+                file: format!("{id}-2.zip"),
+                asset: page(body, size),
+                sha256: Some(Sha256::digest(sum).iter().map(|b| format!("{b:02x}")).collect()),
+            },
+        };
+        let short = Duration::from_millis(300);
+        let run = |updates: Vec<Update>, errors: Vec<String>, silent: bool| {
+            let (send, steps) = channel();
+            if !(silent && updates.is_empty()) {
+                send.send(Step::List(Check { updates: updates.clone(), errors, ..Default::default() })).unwrap();
+            }
+            for u in updates.into_iter().filter(|_| !silent) {
+                let zip = get_zip(&mods, &u.remote);
+                send.send(Step::Mod(u, zip)).unwrap();
+            }
+            let (mut said, start) = (Vec::new(), Instant::now());
+            install_steps(&mods, &steps, short, short, |l| said.push(l));
+            assert!(start.elapsed() < Duration::from_secs(5));
+            said.join("\n")
+        };
+        let state = || {
+            let read = |f: &str| fs::read_to_string(mods.join(f)).unwrap();
+            let versions = ["netplay", "skip-strap"].map(|id| read_manifest(&mods.join(id)).unwrap().version.unwrap());
+            let on: Vec<bool> = Mods::open(&mods).unwrap().infos().iter().map(|m| m.enabled).collect();
+            (versions.join(" "), on, read("netplay/netplay.txt"))
+        };
+        let old = ("1 1".to_string(), vec![true, false], "name = Bob\n".to_string());
+
+        assert!(run(vec![], vec![], true).contains("no answer in time"));
+        assert!(run(vec![], vec!["can't reach it".into()], false).contains("can't reach it"));
+        assert!(run(vec![], vec![], false).contains("up to date"));
+        let good = zip("netplay");
+        assert!(run(vec![update("netplay", vec![], 1, b"")], vec![], true).contains("takes too long"));
+        // cut off, and not what the list says
+        assert!(run(vec![update("netplay", good[..100].to_vec(), good.len(), &good)], vec![], false).contains("stays at 1"));
+        assert!(run(vec![update("netplay", good.clone(), good.len(), b"other")], vec![], false).contains("checksum"));
+        assert_eq!(state(), old);
+        // one broken one doesn't stop the next, and off stays off
+        let strap = zip("skip-strap");
+        let said = run(vec![update("netplay", b"x".to_vec(), 1, &good), update("skip-strap", strap.clone(), strap.len(), &strap)], vec![], false);
+        assert!(said.contains("netplay stays at 1") && said.contains("updated skip-strap from 1 to 2"), "{said}");
+        assert!(run(vec![update("netplay", good.clone(), good.len(), &good)], vec![], false).contains("updated netplay"));
+        assert_eq!(state(), ("2 2".to_string(), old.1, old.2));
         let _ = fs::remove_dir_all(&dir);
     }
 
