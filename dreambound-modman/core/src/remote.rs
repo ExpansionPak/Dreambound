@@ -404,12 +404,12 @@ pub fn install(mods_dir: &Path, remote: &Remote, code_ok: bool) -> Result<String
 }
 
 fn install_zip(mods_dir: &Path, remote: &Remote, zip: &Path, code_ok: bool) -> Result<String> {
+    crate::restore(mods_dir);
     let mut mods = Mods::open(mods_dir)?;
     let old_id = remote.id.clone().or_else(|| {
         mods.ids().into_iter().find(|id| source_of(&mods_dir.join(id)).is_some_and(|s| s.repo == remote.repo))
     });
     let old = old_id.map(|id| mods_dir.join(id)).filter(|f| f.is_dir());
-    let kept = old.as_deref().map(keep_files).unwrap_or_default();
     let fresh = old.is_none();
     let id = mods.install_if(zip, false, true, |m, root| {
         let id = m.id.as_str();
@@ -421,20 +421,24 @@ fn install_zip(mods_dir: &Path, remote: &Remote, zip: &Path, code_ok: bool) -> R
         if there.is_dir() && !owns(&remote.repo, source.as_deref()) {
             bail!("{} was NOT installed: it would replace {id}, which isn't from {}", remote.name, remote.repo);
         }
-        ask_code(m, root, mods_dir, &remote.repo, code_ok || remote.official())
-    })?;
-    let folder = mods_dir.join(&id);
-    for (rel, bytes) in kept {
-        let target = folder.join(&rel);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)?;
+        ask_code(m, root, mods_dir, &remote.repo, code_ok || remote.official())?;
+        // before it takes the place of the old one, so that one is never there without them
+        for (rel, bytes) in old.as_deref().map(keep_files).unwrap_or_default() {
+            let target = root.join(rel);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(target, bytes)?;
         }
-        fs::write(target, bytes)?;
-    }
-    if fresh && read_manifest(&folder).map(|m| m.default_enabled.unwrap_or(true)).unwrap_or(true) {
+        fs::write(root.join(SOURCE_FILE), toml::to_string(&Source { repo: remote.repo.clone(), tag: remote.tag.clone() })?)?;
+        Ok(())
+    })?;
+    if !fresh {
+        // the player can have turned one on or off while it was unpacking
+        mods = Mods::open(mods_dir)?;
+    } else if read_manifest(&mods_dir.join(&id)).map(|m| m.default_enabled.unwrap_or(true)).unwrap_or(true) {
         mods.set_enabled(&id, true)?;
     }
-    fs::write(folder.join(SOURCE_FILE), toml::to_string(&Source { repo: remote.repo.clone(), tag: remote.tag.clone() })?)?;
     mods.save()?;
     Ok(id)
 }
@@ -645,6 +649,52 @@ mod tests {
         fs::write(shipped.join("netplay-1.3.zip"), b"x").unwrap();
         assert!(install_shipped(&mods, &shipped).is_err());
         assert_eq!(read("netplay/x.so"), "1.2");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn never_half_replaced() {
+        let dir = std::env::temp_dir().join(format!("dreambound-swap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (mods, new) = (dir.join("mods"), dir.join("new"));
+        let make = |at: &Path, version: &str, name: &str| {
+            fs::create_dir_all(at).unwrap();
+            fs::write(at.join("mod.toml"), format!("id = \"netplay\"\nversion = \"{version}\"\nkeep = [\"netplay.txt\"]\n")).unwrap();
+            fs::write(at.join("netplay.txt"), name).unwrap();
+        };
+        let r = Remote {
+            repo: STOCK_REPO.into(),
+            id: Some("netplay".into()),
+            name: "x".into(),
+            version: "2".into(),
+            description: String::new(),
+            tag: "1".into(),
+            file: "x.zip".into(),
+            asset: String::new(),
+            sha256: None,
+        };
+        let read = |file: &str| fs::read_to_string(mods.join("netplay").join(file)).unwrap();
+        // killed halfway: only the old one is there, under its other name
+        make(&mods.join(".old-netplay"), "1", "name = Bob\n");
+        make(&new, "2", "");
+        assert!(install_zip(&mods, &r, &new, false).is_ok());
+        assert!(read("mod.toml").contains("\"2\""));
+        assert_eq!(read("netplay.txt"), "name = Bob\n");
+        assert!(!mods.join(".old-netplay").exists());
+        // killed later: the new one is complete
+        make(&mods.join(".old-netplay"), "1", "name = Old\n");
+        crate::restore(&mods);
+        assert!(read("mod.toml").contains("\"2\"") && !mods.join(".old-netplay").exists());
+        // windows keeps open files where they are
+        #[cfg(windows)]
+        {
+            make(&new, "3", "");
+            let open = std::os::windows::fs::OpenOptionsExt::share_mode(fs::File::options().read(true), 0).open(mods.join("netplay/mod.toml")).unwrap();
+            assert!(install_zip(&mods, &r, &new, false).is_err());
+            drop(open);
+            assert!(read("mod.toml").contains("\"2\""));
+            assert_eq!(read("netplay.txt"), "name = Bob\n");
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
