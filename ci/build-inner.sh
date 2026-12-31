@@ -87,13 +87,17 @@ done_
 
 step package
 rm -rf dist && mkdir -p dist
+# the ones on the signed list right now, the launcher checks them
+build-launcher-linux/release/Dreambound --fetch-stock-mods dist/stock-mods || { echo "::error::no stock mods for the downloads"; exit 1; }
+ls -la dist/stock-mods
 pack() {
     local os=$1 exe=$2 launcher=$3; shift 3
     local d=dist/$os/Dreambound
     mkdir -p "$d/bin"
     cp "$exe" "$d/bin/KirbyRecomp${exe##*WiiCompiled}"
     cp -r "$ASSETS/bin-extras/." "$d/bin/"
-    cp "$launcher" "$d/"
+    cp "$launcher" recomplauncher.json "$d/"
+    cp -r dist/stock-mods "$d/"
     for f in "$@"; do cp "$f" "$d/bin/"; done
     "$mingw/bin/llvm-strip" "$d/bin/KirbyRecomp"* "$d/$(basename "$launcher")"
     echo "$BUILD_SHA" > "$d/bin/build.txt"

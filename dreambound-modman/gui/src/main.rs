@@ -2,6 +2,7 @@
 
 mod controls;
 mod gamepad;
+mod headless;
 mod music;
 mod pads;
 mod mods;
@@ -27,13 +28,27 @@ fn main() -> iced::Result {
         unsafe { std::env::set_var("WGPU_BACKEND", "vulkan,dx12,metal") };
     }
     let mut install_arg = None;
+    let (mut prepare, mut play, mut image) = (false, false, None);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        if arg == "--install" {
-            install_arg = args.next().map(PathBuf::from);
+        match arg.as_str() {
+            "--install" => install_arg = args.next().map(PathBuf::from),
+            // for ci/build-inner.sh
+            "--fetch-stock-mods" => std::process::exit(headless::fetch_stock_mods(&PathBuf::from(args.next().unwrap_or_default()))),
+            // for launchers: set up the disc or start the game, without our window
+            "--prepare" => prepare = true,
+            "--play" => play = true,
+            "--game" => image = args.next().map(PathBuf::from),
+            a => image = a.strip_prefix("--game=").map(PathBuf::from).or(image),
         }
     }
     let found = install::find_install(install_arg);
+    if prepare {
+        std::process::exit(headless::prepare(found.as_ref(), image.as_deref()));
+    }
+    if play {
+        std::process::exit(headless::play(found.as_ref()));
+    }
     let mut app = iced::application(move || App::boot(found.clone()), App::update, App::view)
         .title("Dreambound")
         .theme(|_: &App| skin::theme())
@@ -41,18 +56,27 @@ fn main() -> iced::Result {
     for font in skin::FONTS {
         app = app.font(font);
     }
-    app.window(window::Settings {
+    let result = app.window(window::Settings {
             #[cfg(target_os = "linux")]
             platform_specific: window::settings::PlatformSpecific {
                 application_id: "dreambound".to_owned(),
                 ..Default::default()
             },
+            // the same as Quit then, see leave
+            exit_on_close_request: !install::by_launcher(),
             ..Default::default()
         })
         .subscription(App::subscription)
         .window_size((skin::WIDTH, skin::HEIGHT))
         .resizable(false)
-        .run()
+        .run();
+    if result.is_ok() && install::by_launcher() {
+        // it watches us, not the game
+        let code = modman_core::session::finish();
+        modman_core::remote::last_install();
+        std::process::exit(code);
+    }
+    result
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,6 +110,7 @@ pub enum Message {
     SetDebugOptions(bool),
     SetMusic(bool),
     SetOnlineName(String),
+    GameClosed(i32),
 }
 
 struct App {
@@ -102,10 +127,23 @@ struct App {
     music: bool,
     // None: no netplay mod
     online_name: Option<String>,
+    // Play was pressed while the stock mods still update
+    play_next: bool,
     game: Option<Child>,
+    // the same when RecompLauncher started us, see session::start
+    in_session: bool,
     game_checked: Instant,
     // not empty: the game can't run on this cpu
     missing_cpu: Vec<&'static str>,
+}
+
+// main stays with the game after this, and windows only takes a window away while its thread still runs.
+// so it's hidden first
+fn leave() -> Task<Message> {
+    if !install::by_launcher() {
+        return iced::exit();
+    }
+    window::latest().and_then(|id| window::set_mode(id, window::Mode::Hidden)).chain(iced::exit())
 }
 
 impl App {
@@ -134,7 +172,9 @@ impl App {
             settings_error: String::new(),
             music: true,
             online_name: None,
+            play_next: false,
             game: None,
+            in_session: false,
             game_checked: Instant::now(),
             missing_cpu: modman_core::missing_cpu_features(),
         };
@@ -147,14 +187,15 @@ impl App {
 
     fn set_install(&mut self, install: Install) {
         self.mods = Some(mods::Mods::new(Paths::for_install(&install)));
-        self.updates = Some(updates::Updates::new(install.clone()));
+        self.updates = (!install::by_launcher()).then(|| updates::Updates::new(install.clone()));
         self.controls.set_install(install.clone());
         self.music = install.config_bool("launcher", "music").unwrap_or(true);
         self.install = Some(install);
     }
 
     fn startup(&mut self) -> Task<Message> {
-        let mods = self.mods.as_mut().map(|m| m.startup()).unwrap_or_else(Task::none);
+        let start = if install::by_launcher() && !self.in_session { mods::Mods::update_stock } else { mods::Mods::startup };
+        let mods = self.mods.as_mut().map(start).unwrap_or_else(Task::none);
         let updates = self.updates.as_mut().map(|u| u.check()).unwrap_or_else(Task::none);
         Task::batch([mods, updates])
     }
@@ -170,14 +211,22 @@ impl App {
                 self.game = None;
             }
         }
-        music::set_playing(self.music && self.game.is_none());
+        music::set_playing(self.music && self.game.is_none() && !self.in_session);
     }
 
-    fn play(&mut self) {
-        let Some(install) = &self.install else { return };
+    fn play(&mut self) -> Task<Message> {
+        let Some(install) = &self.install else { return Task::none() };
         if !install.disc_ready() {
             self.status = "The disc isn't set up yet.".into();
-            return;
+            return Task::none();
+        }
+        if self.mods.as_ref().is_some_and(|m| m.updating_stock()) {
+            self.status = "Updating the mods first...".into();
+            self.play_next = true;
+            return Task::none();
+        }
+        if install::by_launcher() {
+            return self.play_in_session(Paths::for_install(install));
         }
         self.status = match modman_core::launch_child(&Paths::for_install(install)) {
             Ok(child) => {
@@ -186,6 +235,21 @@ impl App {
             }
             Err(e) => format!("Couldn't start the game: {e:#}"),
         };
+        Task::none()
+    }
+
+    fn play_in_session(&mut self, paths: Paths) -> Task<Message> {
+        if self.in_session {
+            return Task::none();
+        }
+        let (send, closed) = iced::futures::channel::oneshot::channel();
+        if let Err(e) = modman_core::session::start(&paths, move |code| { let _ = send.send(code); }) {
+            self.status = format!("Couldn't start the game: {e:#}");
+            return Task::none();
+        }
+        self.in_session = true;
+        self.status = "Game started.".into();
+        Task::perform(closed, |code| Message::GameClosed(code.unwrap_or(1)))
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -209,9 +273,7 @@ impl App {
                     Some(Outcome::Play(i)) => {
                         self.wizard = None;
                         self.set_install(i);
-                        let task = self.startup();
-                        self.play();
-                        return task;
+                        return Task::batch([self.startup(), self.play()]);
                     }
                     Some(Outcome::Abort) => {
                         self.wizard = None;
@@ -224,7 +286,12 @@ impl App {
             }
             Message::Mods(msg) => {
                 if let Some(m) = &mut self.mods {
-                    return m.update(msg);
+                    let task = m.update(msg);
+                    if self.play_next && !m.updating_stock() {
+                        self.play_next = false;
+                        return Task::batch([task, self.play()]);
+                    }
+                    return task;
                 }
             }
             Message::Updates(msg) => {
@@ -244,8 +311,16 @@ impl App {
                     m.reload();
                 }
             }
-            Message::Play => self.play(),
-            Message::Quit => return iced::exit(),
+            Message::Play => return self.play(),
+            Message::GameClosed(code) => {
+                self.in_session = false;
+                self.status = String::new();
+                if code != 0 {
+                    // it crashed, main passes the code on and RecompLauncher shows what happened
+                    return leave();
+                }
+            }
+            Message::Quit => return leave(),
             Message::Point(i) => self.pointed = i,
             Message::Open(path) => mods::open_path(&path),
             Message::SetVideo(key, value) => {
@@ -344,6 +419,9 @@ impl App {
     fn subscription(&self) -> Subscription<Message> {
         // the background stars move all the time, so redraw every frame
         let mut subs = vec![window::frames().map(Message::Frame)];
+        if install::by_launcher() {
+            subs.push(window::close_requests().map(|_| Message::Quit));
+        }
         if self.wizard.is_none() {
             match self.tab {
                 Tab::Mods => {
@@ -579,6 +657,18 @@ impl App {
             let tone = if Some(c) == current { Tone::Gold } else { Tone::Ghost };
             channels = channels.push(skin::small(c.to_string(), tone, Some(Message::Updates(updates::Msg::SetChannel(c)))));
         }
+        let channels: Element<'_, Message> = match current {
+            Some(_) => row![
+                pop("Update channel", 17.0, skin::BAND_TEXT),
+                container(channels).padding(4).style(|_: &Theme| container::Style::default()
+                    .background(Color::from_rgba8(0xff, 0xff, 0xff, 0.75))
+                    .border(iced::Border { color: Color::from_rgb8(0xf2, 0xc9, 0x4c), width: 2.0, radius: 19.0.into() })),
+            ]
+            .spacing(12)
+            .align_y(Center)
+            .into(),
+            None => pop("RecompLauncher keeps this up to date", 17.0, skin::BAND_TEXT).into(),
+        };
         let mut foot = row![skin::star::<Message>(true, 24.0), skip("Changes apply the next time the game starts.", 14.0, skin::BROWN)]
             .spacing(8)
             .align_y(Center);
@@ -607,10 +697,7 @@ impl App {
                 184.0,
                 924.0,
                 row![
-                    pop("Update channel", 17.0, skin::BAND_TEXT),
-                    container(channels).padding(4).style(|_: &Theme| container::Style::default()
-                        .background(Color::from_rgba8(0xff, 0xff, 0xff, 0.75))
-                        .border(iced::Border { color: Color::from_rgb8(0xf2, 0xc9, 0x4c), width: 2.0, radius: 19.0.into() })),
+                    channels,
                     // takes what is left, the button keeps its size
                     online,
                     // controls moved off Home in DX's layout, so they're reached from here

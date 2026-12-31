@@ -2,7 +2,9 @@
 
 pub mod install;
 pub mod pad;
+pub mod prepare;
 pub mod remote;
+pub mod session;
 pub mod signed;
 pub mod trusted;
 pub mod update;
@@ -19,6 +21,8 @@ pub const MOD_API_HEADER: &str = include_str!("../../../runtime/include/wc_mod_a
 
 const LIST_FILE: &str = "modlist.toml";
 const MANIFEST_FILE: &str = "mod.toml";
+// the old one while a mod is replaced
+const OLD: &str = ".old-";
 const GAME_EXES: &[&str] = &["KirbyRecomp", "KirbyRecomp.exe", "WiiCompiled", "WiiCompiled.exe"];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -382,6 +386,7 @@ impl Mods {
 
     // allow sees what's in the zip itself, before anything is replaced
     fn install_if(&mut self, source: &Path, enable: bool, replace: bool, allow: impl Fn(&Manifest, &Path) -> Result<()>) -> Result<String> {
+        restore(&self.dir);
         let staging = self.dir.join(".installing");
         let _ = fs::remove_dir_all(&staging);
         fs::create_dir_all(&staging)?;
@@ -412,13 +417,19 @@ impl Mods {
         }
         allow(&manifest, &root)?;
         let target = self.dir.join(&manifest.id);
+        let old = self.dir.join(format!("{OLD}{}", manifest.id));
         if target.exists() {
             if !replace {
                 bail!("{} already installed", manifest.id);
             }
-            fs::remove_dir_all(&target)?;
+            // fails as a whole when something in there is open
+            fs::rename(&target, &old).with_context(|| format!("can't replace {}", target.display()))?;
         }
-        fs::rename(&root, &target)?;
+        if let Err(e) = fs::rename(&root, &target) {
+            let _ = fs::rename(&old, &target);
+            return Err(e).with_context(|| format!("can't write {}", target.display()));
+        }
+        let _ = fs::remove_dir_all(&old);
         self.add(&manifest.id, enable);
         Ok(manifest.id)
     }
@@ -583,6 +594,16 @@ fn mod_folders(dir: &Path) -> Vec<String> {
         .unwrap_or_default();
     out.sort();
     out
+}
+
+/// a mod that was being replaced when we got killed is back after this
+fn restore(dir: &Path) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let Some(id) = name.to_str().and_then(|n| n.strip_prefix(OLD)) else { continue };
+        let target = dir.join(id);
+        let _ = if target.exists() { fs::remove_dir_all(entry.path()) } else { fs::rename(entry.path(), target) };
+    }
 }
 
 fn find_manifest_root(dir: &Path) -> Option<PathBuf> {

@@ -1,6 +1,7 @@
 use crate::skin::{self, Tone, at, boxed, pop, skip};
 use iced::widget::{button, column, container, row, scrollable, space, stack, text, text_input};
 use iced::{Center, Color, Element, Fill, Subscription, Task, event, time, window};
+use modman_core::install;
 use modman_core::remote::{self, Check, Remote};
 use modman_core::{CodeMod, Fingerprint, ModInfo, Mods as ModList, Paths, fingerprint};
 use std::path::{Path, PathBuf};
@@ -31,6 +32,7 @@ pub enum Msg {
     ShowGet(bool),
     CheckUpdates,
     Checked(Check),
+    StockUpdated(String),
     UpdateAll,
     UpdateOne(String),
     Get(Remote),
@@ -53,6 +55,7 @@ pub struct Mods {
     stamp: Fingerprint,
     check: Check,
     busy: Option<String>,
+    updating_stock: bool,
     show_get: bool,
     repo_input: String,
     risky: Option<(Pick, CodeMod)>,
@@ -71,6 +74,7 @@ impl Mods {
             stamp: Vec::new(),
             check: Check::default(),
             busy: None,
+            updating_stock: false,
             risky: None,
             show_get: false,
             repo_input: String::new(),
@@ -89,9 +93,32 @@ impl Mods {
         self.start_check()
     }
 
+    /// RecompLauncher players get new versions of our own mods without asking, before the game starts
+    pub fn update_stock(&mut self) -> Task<crate::Message> {
+        let _ = remote::seed(&self.paths.mods_dir);
+        self.busy = Some("Updating the stock mods...".into());
+        self.updating_stock = true;
+        let dir = self.paths.mods_dir.clone();
+        let job = move || {
+            let mut said = Vec::new();
+            remote::update_stock(&dir, |text| {
+                crate::headless::line(&text);
+                said.push(text);
+            });
+            said.join(". ")
+        };
+        Task::perform(detached(job), |s| crate::Message::Mods(Msg::StockUpdated(s)))
+    }
+
+    pub fn updating_stock(&self) -> bool {
+        self.updating_stock
+    }
+
     fn start_check(&mut self) -> Task<crate::Message> {
         let dir = self.paths.mods_dir.clone();
-        Task::perform(blocking(move || remote::check(&dir)), |c| crate::Message::Mods(Msg::Checked(c)))
+        let job = move || remote::check(&dir);
+        let done = |c| crate::Message::Mods(Msg::Checked(c));
+        if install::by_launcher() { Task::perform(detached(job), done) } else { Task::perform(blocking(job), done) }
     }
 
     fn run(&mut self, label: &str, job: impl FnOnce() -> anyhow::Result<Vec<String>> + Send + 'static) -> Task<crate::Message> {
@@ -168,6 +195,13 @@ impl Mods {
                     self.busy = None;
                 }
                 self.check = check;
+            }
+            Msg::StockUpdated(said) => {
+                self.busy = None;
+                self.updating_stock = false;
+                self.status = said;
+                self.reload();
+                return self.start_check();
             }
             Msg::UpdateAll if self.busy.is_none() => {
                 let dir = self.paths.mods_dir.clone();
@@ -576,6 +610,16 @@ impl Mods {
 
 pub async fn blocking<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> T {
     tokio::task::spawn_blocking(job).await.expect("worker panicked")
+}
+
+// the window waits for the blocking ones when it closes, up to a minute with a bad connection.
+// RecompLauncher would show the game as running until then
+async fn detached<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> T {
+    let (send, done) = iced::futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(job());
+    });
+    done.await.expect("worker panicked")
 }
 
 pub fn open_path(path: &Path) {

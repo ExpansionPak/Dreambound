@@ -7,13 +7,23 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::path::Path;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
 use ureq::ResponseExt;
 
 pub const STOCK_REPO: &str = "ExpansionPak/Dreambound-mods";
+// they are all in one release there
+const STOCK_TAG: &str = "mods";
 const REPOS_FILE: &str = "repos.toml";
 const SOURCE_FILE: &str = ".source.toml";
+const DOWNLOADS: &str = ".downloads";
+// held while a mod is put in its place
+static INSTALLING: Mutex<()> = Mutex::new(());
+// how long a start waits for the list of our mods, and after that for the new ones
+const LIST_WAIT: Duration = Duration::from_secs(10);
+const DOWNLOAD_WAIT: Duration = Duration::from_secs(20);
 
 #[derive(Default, Serialize, Deserialize)]
 struct ReposFile {
@@ -84,16 +94,16 @@ struct Asset {
     url: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct Index {
     #[serde(default, rename = "mod")]
     mods: Vec<IndexEntry>,
     // only read from our signed one
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     trusted: Vec<Trusted>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct IndexEntry {
     id: String,
     name: Option<String>,
@@ -222,6 +232,11 @@ fn parse_asset(name: &str) -> Option<(String, String)> {
 // latest release: index.toml if there is one, else <id>-<version>.zip assets, else one zip for the whole repo
 // ours has to be signed, seen = newest signed list so far
 pub fn fetch(repo: &str, seen: &mut Seen, mods_dir: Option<&Path>) -> Result<Vec<Remote>> {
+    fetch_list(repo, seen, mods_dir, false)
+}
+
+// whole: an error when the release doesn't have every zip on the list
+fn fetch_list(repo: &str, seen: &mut Seen, mods_dir: Option<&Path>, whole: bool) -> Result<Vec<Remote>> {
     let agent = agent();
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
     let mut plain = false;
@@ -274,6 +289,9 @@ pub fn fetch(repo: &str, seen: &mut Seen, mods_dir: Option<&Path>) -> Result<Vec
             let zips = index.mods.iter().filter(|e| !e.asset.contains(['/', '\\', '?', '#']));
             release.assets.extend(zips.map(|e| Asset { name: e.asset.clone(), url: plain_link(repo, &tag, &e.asset) }));
         }
+        if let Some(e) = index.mods.iter().find(|e| whole && !release.assets.iter().any(|a| a.name == e.asset)) {
+            bail!("{repo}: {} is on the list but not in the release", e.asset);
+        }
         if let Some(dir) = mods_dir.filter(|_| official(repo)) {
             trusted::save(dir, &index.trusted)?;
         }
@@ -313,6 +331,10 @@ fn source_of(folder: &Path) -> Option<Source> {
 }
 
 pub fn check(mods_dir: &Path) -> Check {
+    check_repos(mods_dir, repos(mods_dir))
+}
+
+fn check_repos(mods_dir: &Path, repos: Vec<String>) -> Check {
     let mut out = Check::default();
     let installed: Vec<(String, String, String, Option<String>)> = Mods::open(mods_dir)
         .map(|m| m.infos())
@@ -327,7 +349,7 @@ pub fn check(mods_dir: &Path) -> Check {
         .collect();
     let mut seen = Seen::load(mods_dir);
     let before = seen.clone();
-    for repo in repos(mods_dir) {
+    for repo in repos {
         let remotes = match fetch(&repo, &mut seen, Some(mods_dir)) {
             Ok(r) => r,
             Err(e) => {
@@ -392,22 +414,28 @@ fn verify(remote: &Remote, file: &Path) -> Result<()> {
 
 // returns the mod id, CodeMod error = not ours, has code and code_ok is off
 pub fn install(mods_dir: &Path, remote: &Remote, code_ok: bool) -> Result<String> {
-    let downloads = mods_dir.join(".downloads");
-    fs::create_dir_all(&downloads)?;
-    let zip = downloads.join(&remote.file);
-    download(remote, &zip)?;
+    let zip = get_zip(mods_dir, remote)?;
     let result = install_zip(mods_dir, remote, &zip, code_ok);
     let _ = fs::remove_file(&zip);
     result
 }
 
+fn get_zip(mods_dir: &Path, remote: &Remote) -> Result<PathBuf> {
+    let downloads = mods_dir.join(DOWNLOADS);
+    fs::create_dir_all(&downloads)?;
+    let zip = downloads.join(&remote.file);
+    download(remote, &zip)?;
+    Ok(zip)
+}
+
 fn install_zip(mods_dir: &Path, remote: &Remote, zip: &Path, code_ok: bool) -> Result<String> {
+    let _one = INSTALLING.lock().unwrap_or_else(|e| e.into_inner());
+    crate::restore(mods_dir);
     let mut mods = Mods::open(mods_dir)?;
     let old_id = remote.id.clone().or_else(|| {
         mods.ids().into_iter().find(|id| source_of(&mods_dir.join(id)).is_some_and(|s| s.repo == remote.repo))
     });
     let old = old_id.map(|id| mods_dir.join(id)).filter(|f| f.is_dir());
-    let kept = old.as_deref().map(keep_files).unwrap_or_default();
     let fresh = old.is_none();
     let id = mods.install_if(zip, false, true, |m, root| {
         let id = m.id.as_str();
@@ -419,22 +447,31 @@ fn install_zip(mods_dir: &Path, remote: &Remote, zip: &Path, code_ok: bool) -> R
         if there.is_dir() && !owns(&remote.repo, source.as_deref()) {
             bail!("{} was NOT installed: it would replace {id}, which isn't from {}", remote.name, remote.repo);
         }
-        ask_code(m, root, mods_dir, &remote.repo, code_ok || remote.official())
-    })?;
-    let folder = mods_dir.join(&id);
-    for (rel, bytes) in kept {
-        let target = folder.join(&rel);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)?;
+        ask_code(m, root, mods_dir, &remote.repo, code_ok || remote.official())?;
+        // before it takes the place of the old one, so that one is never there without them
+        for (rel, bytes) in old.as_deref().map(keep_files).unwrap_or_default() {
+            let target = root.join(rel);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(target, bytes)?;
         }
-        fs::write(target, bytes)?;
-    }
-    if fresh && read_manifest(&folder).map(|m| m.default_enabled.unwrap_or(true)).unwrap_or(true) {
+        fs::write(root.join(SOURCE_FILE), toml::to_string(&Source { repo: remote.repo.clone(), tag: remote.tag.clone() })?)?;
+        Ok(())
+    })?;
+    if !fresh {
+        // the player can have turned one on or off while it was unpacking
+        mods = Mods::open(mods_dir)?;
+    } else if read_manifest(&mods_dir.join(&id)).map(|m| m.default_enabled.unwrap_or(true)).unwrap_or(true) {
         mods.set_enabled(&id, true)?;
     }
-    fs::write(folder.join(SOURCE_FILE), toml::to_string(&Source { repo: remote.repo.clone(), tag: remote.tag.clone() })?)?;
     mods.save()?;
     Ok(id)
+}
+
+/// before we close: waits for the mod that's being installed, and starts no other one
+pub fn last_install() {
+    std::mem::forget(INSTALLING.lock());
 }
 
 fn keep_files(folder: &Path) -> Vec<(String, Vec<u8>)> {
@@ -462,6 +499,129 @@ pub fn first_boot(mods_dir: &Path) -> Result<Vec<String>> {
         done.push(install(mods_dir, &update.remote, false)?);
     }
     Ok(done)
+}
+
+/// first_boot for the setup without a window: the mods come from a folder that was shipped with us, not from the internet.
+/// again after every update, what the player turned off or added stays. does nothing without that folder
+pub fn install_shipped(mods_dir: &Path, shipped: &Path) -> Result<()> {
+    let text = match fs::read_to_string(shipped.join("index.toml")) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).with_context(|| format!("can't read {}", shipped.display())),
+    };
+    let index: Index = toml::from_str(&text).with_context(|| format!("bad index.toml in {}", shipped.display()))?;
+    crate::restore(mods_dir);
+    seed(mods_dir)?;
+    for entry in index.mods.into_iter().filter(|e| valid_id(&e.id)) {
+        let there = mods_dir.join(&entry.id);
+        // the player has another mod with this name, or got a newer one from Get mods
+        let theirs = there.is_dir() && !owns(STOCK_REPO, source_of(&there).map(|s| s.repo).as_deref());
+        if theirs || read_manifest(&there).is_ok_and(|m| newer(m.version.as_deref().unwrap_or(""), &entry.version)) {
+            continue;
+        }
+        let zip = shipped.join(&entry.asset);
+        let remote = Remote {
+            repo: STOCK_REPO.into(),
+            name: entry.name.unwrap_or_else(|| entry.id.clone()),
+            id: Some(entry.id),
+            version: entry.version,
+            description: entry.description.unwrap_or_default(),
+            tag: STOCK_TAG.into(),
+            file: entry.asset,
+            asset: String::new(),
+            sha256: entry.sha256,
+        };
+        verify(&remote, &zip).with_context(|| zip.display().to_string())?;
+        install_zip(mods_dir, &remote, &zip, false)?;
+    }
+    Ok(())
+}
+
+/// for our build: all mods on our signed list, as the folder install_shipped reads
+pub fn ship(to: &Path) -> Result<()> {
+    ship_mods(to, fetch_list(STOCK_REPO, &mut Seen::default(), None, true)?)
+}
+
+fn ship_mods(to: &Path, remotes: Vec<Remote>) -> Result<()> {
+    if remotes.is_empty() {
+        bail!("there are no mods on the list");
+    }
+    fs::create_dir_all(to)?;
+    let mut index = Index { mods: Vec::new(), trusted: Vec::new() };
+    for r in remotes {
+        download(&r, &to.join(&r.file)).with_context(|| r.file.clone())?;
+        let id = r.id.context("a mod without an id")?;
+        index.mods.push(IndexEntry { id, name: Some(r.name), version: r.version, description: Some(r.description), asset: r.file, sha256: r.sha256 });
+    }
+    Ok(fs::write(to.join("index.toml"), toml::to_string(&index)?)?)
+}
+
+enum Step {
+    List(Check),
+    Mod(Update, Result<PathBuf>),
+}
+
+/// before a start from a launcher: newer versions of our own mods that are installed, on or off.
+/// it doesn't wait long for the internet, and nothing gets replaced anymore once it's back.
+/// say: a line for the log
+pub fn update_stock(mods_dir: &Path, say: impl FnMut(String)) {
+    crate::restore(mods_dir);
+    // they took our page off the list
+    if !repos(mods_dir).iter().any(|r| official(r)) {
+        return;
+    }
+    // from a run that didn't wait for them
+    let _ = fs::remove_dir_all(mods_dir.join(DOWNLOADS));
+    let (send, steps) = channel();
+    let dir = mods_dir.to_path_buf();
+    // can hang for longer than we want to wait. it only downloads, and stops when nobody listens anymore
+    std::thread::spawn(move || {
+        let check = check_repos(&dir, vec![STOCK_REPO.into()]);
+        let mut updates = check.updates.clone();
+        // a match needs the same version on both sides, so that one can't wait
+        updates.sort_by_key(|u| u.id != "netplay");
+        if send.send(Step::List(check)).is_err() {
+            return;
+        }
+        for update in updates {
+            let zip = get_zip(&dir, &update.remote);
+            if send.send(Step::Mod(update, zip)).is_err() {
+                return;
+            }
+        }
+    });
+    install_steps(mods_dir, &steps, LIST_WAIT, DOWNLOAD_WAIT, say);
+}
+
+fn install_steps(mods_dir: &Path, steps: &Receiver<Step>, list_wait: Duration, download_wait: Duration, mut say: impl FnMut(String)) {
+    let check = match steps.recv_timeout(list_wait) {
+        Ok(Step::List(check)) => check,
+        _ => return say("Stock mods: no answer in time, starting with the ones that are here".into()),
+    };
+    if let Some(e) = check.errors.first() {
+        return say(format!("Stock mods: couldn't look for updates, starting with the ones that are here: {e}"));
+    }
+    if check.updates.is_empty() {
+        return say("Stock mods: up to date".into());
+    }
+    let end = Instant::now() + download_wait;
+    for _ in &check.updates {
+        let Ok(Step::Mod(update, zip)) = steps.recv_timeout(end.saturating_duration_since(Instant::now())) else {
+            return say("Stock mods: the download takes too long, starting with the ones that are here".into());
+        };
+        let done = zip.and_then(|zip| {
+            if !mods_dir.join(&update.id).is_dir() {
+                bail!("it was removed");
+            }
+            let done = install_zip(mods_dir, &update.remote, &zip, false);
+            let _ = fs::remove_file(&zip);
+            done
+        });
+        say(match done {
+            Ok(_) => format!("Stock mods: updated {} from {} to {}", update.id, update.from, update.remote.version),
+            Err(e) => format!("Stock mods: {} stays at {}: {e:#}", update.id, update.from),
+        });
+    }
 }
 
 #[cfg(test)]
@@ -535,6 +695,322 @@ mod tests {
         assert!(install_zip(&dir.join("mods"), &r, &dir.join("bad"), false).is_err() && still());
         r.repo = STOCK_REPO.into();
         assert!(install_zip(&dir.join("mods"), &r, &dir.join("bad"), false).is_ok() && !still());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // what --prepare does after every update
+    #[test]
+    fn an_update_keeps_what_the_player_did() {
+        let dir = std::env::temp_dir().join(format!("dreambound-shipped-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (mods, shipped) = (dir.join("mods"), dir.join("stock-mods"));
+        fs::create_dir_all(&shipped).unwrap();
+        // nothing shipped, and their window still asks
+        install_shipped(&mods, &shipped).unwrap();
+        assert!(!seeded(&mods));
+
+        let ship = |version: &str| {
+            let mut index = String::new();
+            for (id, extra) in [("dreamkit", ""), ("netplay", "keep = [\"netplay.txt\"]\n"), ("skip-strap", "")] {
+                let asset = format!("{id}-{version}.zip");
+                let mut zip = zip::ZipWriter::new(fs::File::create(shipped.join(&asset)).unwrap());
+                let toml = format!("id = \"{id}\"\nversion = \"{version}\"\n{extra}[code]\nlinux = \"x.so\"\nwindows = \"x.dll\"\n");
+                for (name, text) in [("mod.toml", toml.as_str()), ("x.so", version), ("x.dll", version), ("netplay.txt", "delay = 3\n")] {
+                    zip.start_file(format!("{id}/{name}"), zip::write::SimpleFileOptions::default()).unwrap();
+                    std::io::Write::write_all(&mut zip, text.as_bytes()).unwrap();
+                }
+                zip.finish().unwrap();
+                let sha: String = Sha256::digest(fs::read(shipped.join(&asset)).unwrap()).iter().map(|b| format!("{b:02x}")).collect();
+                index += &format!("[[mod]]\nid = \"{id}\"\nversion = \"{version}\"\nasset = \"{asset}\"\nsha256 = \"{sha}\"\n");
+            }
+            fs::write(shipped.join("index.toml"), index).unwrap();
+        };
+        let read = |file: &str| fs::read_to_string(mods.join(file)).unwrap();
+        let on = || -> Vec<(String, bool)> { Mods::open(&mods).unwrap().infos().into_iter().map(|m| (m.id, m.enabled)).collect() };
+        let list = |l: &[(&str, bool)]| -> Vec<(String, bool)> { l.iter().map(|(id, on)| (id.to_string(), *on)).collect() };
+
+        // first setup: everything on
+        ship("1.0");
+        install_shipped(&mods, &shipped).unwrap();
+        assert_eq!(on(), list(&[("dreamkit", true), ("netplay", true), ("skip-strap", true)]));
+
+        // the player turns one off, picks a name and adds a mod, first in the order
+        fs::create_dir_all(dir.join("cool-hats/files")).unwrap();
+        fs::write(dir.join("cool-hats/mod.toml"), "id = \"cool-hats\"\nversion = \"1\"\n").unwrap();
+        fs::write(dir.join("cool-hats/files/hat.txt"), "hat").unwrap();
+        let mut m = Mods::open(&mods).unwrap();
+        m.install(&dir.join("cool-hats"), true, false, false).unwrap();
+        m.move_to("cool-hats", 0).unwrap();
+        m.set_enabled("skip-strap", false).unwrap();
+        m.save().unwrap();
+        crate::set_online_name(&mods, "Bob").unwrap();
+        let after = list(&[("cool-hats", true), ("dreamkit", true), ("netplay", true), ("skip-strap", false)]);
+
+        ship("1.1");
+        install_shipped(&mods, &shipped).unwrap();
+        for id in ["dreamkit", "netplay", "skip-strap"] {
+            assert_eq!(read(&format!("{id}/x.so")), "1.1");
+        }
+        assert_eq!(on(), after);
+        assert_eq!(read("netplay/netplay.txt"), "delay = 3\nname = Bob\n");
+        assert_eq!(read("cool-hats/files/hat.txt"), "hat");
+
+        // a newer one from Get mods stays, so does someone else's with the same name
+        fs::write(mods.join("dreamkit/mod.toml"), read("dreamkit/mod.toml").replace("1.1", "2.0")).unwrap();
+        fs::write(mods.join("skip-strap").join(SOURCE_FILE), "repo = \"someone/mods\"\ntag = \"1\"\n").unwrap();
+        ship("1.2");
+        install_shipped(&mods, &shipped).unwrap();
+        assert_eq!([read("dreamkit/x.so"), read("netplay/x.so"), read("skip-strap/x.so")], ["1.1", "1.2", "1.1"]);
+        assert_eq!(on(), after);
+
+        // damaged: not installed, the old one stays
+        ship("1.3");
+        fs::write(shipped.join("netplay-1.3.zip"), b"x").unwrap();
+        assert!(install_shipped(&mods, &shipped).is_err());
+        assert_eq!(read("netplay/x.so"), "1.2");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // the download still has the old one when Dreambound itself is updated
+    #[test]
+    fn an_older_shipped_one_never_wins() {
+        let dir = std::env::temp_dir().join(format!("dreambound-older-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (mods, shipped) = (dir.join("mods"), dir.join("stock-mods"));
+        fs::create_dir_all(&shipped).unwrap();
+        let make = |version: &str| {
+            let asset = format!("netplay-{version}.zip");
+            let mut zip = zip::ZipWriter::new(fs::File::create(shipped.join(&asset)).unwrap());
+            let toml = format!("id = \"netplay\"\nversion = \"{version}\"\nkeep = [\"netplay.txt\"]\n[code]\nlinux = \"x.so\"\nwindows = \"x.dll\"\n");
+            for (name, text) in [("mod.toml", toml.as_str()), ("x.so", version), ("x.dll", version), ("netplay.txt", "")] {
+                zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+                std::io::Write::write_all(&mut zip, text.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+            let sha256: String = Sha256::digest(fs::read(shipped.join(&asset)).unwrap()).iter().map(|b| format!("{b:02x}")).collect();
+            let index = format!("[[mod]]\nid = \"netplay\"\nversion = \"{version}\"\nasset = \"{asset}\"\nsha256 = \"{sha256}\"\n");
+            let remote = Remote {
+                repo: STOCK_REPO.into(),
+                id: Some("netplay".into()),
+                name: "Netplay".into(),
+                version: version.into(),
+                description: String::new(),
+                tag: STOCK_TAG.into(),
+                file: asset.clone(),
+                asset: String::new(),
+                sha256: Some(sha256),
+            };
+            (index, remote, shipped.join(asset))
+        };
+        let ship = |version: &str| {
+            fs::write(shipped.join("index.toml"), make(version).0).unwrap();
+            install_shipped(&mods, &shipped).unwrap();
+        };
+        let have = || fs::read_to_string(mods.join("netplay/x.so")).unwrap();
+
+        ship("0.3.2");
+        crate::set_online_name(&mods, "Bob").unwrap();
+        // what a start does when there's a newer one. 0.3.10 is newer than 0.3.9 too
+        let (_, remote, zip) = make("0.3.10");
+        install_zip(&mods, &remote, &zip, false).unwrap();
+        for older in ["0.3.2", "0.3.9"] {
+            ship(older);
+            assert_eq!(have(), "0.3.10");
+        }
+        // killed while it was replaced: the newer one counts, not that its place is empty
+        fs::rename(mods.join("netplay"), mods.join(".old-netplay")).unwrap();
+        ship("0.3.2");
+        assert_eq!(have(), "0.3.10");
+        assert_eq!(crate::online_name(&mods).as_deref(), Some("Bob"));
+        ship("0.4.0");
+        assert_eq!(have(), "0.4.0");
+        assert_eq!(crate::online_name(&mods).as_deref(), Some("Bob"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn never_half_replaced() {
+        let dir = std::env::temp_dir().join(format!("dreambound-swap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (mods, new) = (dir.join("mods"), dir.join("new"));
+        let make = |at: &Path, version: &str, name: &str| {
+            fs::create_dir_all(at).unwrap();
+            fs::write(at.join("mod.toml"), format!("id = \"netplay\"\nversion = \"{version}\"\nkeep = [\"netplay.txt\"]\n")).unwrap();
+            fs::write(at.join("netplay.txt"), name).unwrap();
+        };
+        let r = Remote {
+            repo: STOCK_REPO.into(),
+            id: Some("netplay".into()),
+            name: "x".into(),
+            version: "2".into(),
+            description: String::new(),
+            tag: "1".into(),
+            file: "x.zip".into(),
+            asset: String::new(),
+            sha256: None,
+        };
+        let read = |file: &str| fs::read_to_string(mods.join("netplay").join(file)).unwrap();
+        // killed halfway: only the old one is there, under its other name
+        make(&mods.join(".old-netplay"), "1", "name = Bob\n");
+        make(&new, "2", "");
+        assert!(install_zip(&mods, &r, &new, false).is_ok());
+        assert!(read("mod.toml").contains("\"2\""));
+        assert_eq!(read("netplay.txt"), "name = Bob\n");
+        assert!(!mods.join(".old-netplay").exists());
+        // killed later: the new one is complete
+        make(&mods.join(".old-netplay"), "1", "name = Old\n");
+        crate::restore(&mods);
+        assert!(read("mod.toml").contains("\"2\"") && !mods.join(".old-netplay").exists());
+        // windows keeps open files where they are
+        #[cfg(windows)]
+        {
+            make(&new, "3", "");
+            let open = std::os::windows::fs::OpenOptionsExt::share_mode(fs::File::options().read(true), 0).open(mods.join("netplay/mod.toml")).unwrap();
+            assert!(install_zip(&mods, &r, &new, false).is_err());
+            drop(open);
+            assert!(read("mod.toml").contains("\"2\""));
+            assert_eq!(read("netplay.txt"), "name = Bob\n");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // what --play does before the game starts, without the internet
+    #[test]
+    fn a_start_only_waits_so_long() {
+        let dir = std::env::temp_dir().join(format!("dreambound-start-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mods = dir.join("mods");
+        let toml = |id: &str, version: &str| format!("id = \"{id}\"\nversion = \"{version}\"\nkeep = [\"netplay.txt\"]\n[code]\nlinux = \"x.so\"\n");
+        for id in ["netplay", "skip-strap"] {
+            fs::create_dir_all(mods.join(id)).unwrap();
+            fs::write(mods.join(id).join("mod.toml"), toml(id, "1")).unwrap();
+            fs::write(mods.join(id).join("netplay.txt"), "name = Bob\n").unwrap();
+        }
+        let mut list = Mods::open(&mods).unwrap();
+        list.set_enabled("netplay", true).unwrap();
+        list.save().unwrap();
+
+        // a page that sends this and closes, or never sends the rest
+        let page = |body: Vec<u8>, size: usize| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/x.zip", listener.local_addr().unwrap());
+            std::thread::spawn(move || {
+                let (mut to, _) = listener.accept().unwrap();
+                let _ = std::io::Read::read(&mut to, &mut [0; 4096]);
+                let _ = std::io::Write::write_all(&mut to, format!("HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n").as_bytes());
+                let _ = std::io::Write::write_all(&mut to, &body);
+            });
+            url
+        };
+        let zip = |id: &str| {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            for (name, text) in [("mod.toml", toml(id, "2")), ("x.so", "2".into()), ("netplay.txt", String::new())] {
+                zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+                std::io::Write::write_all(&mut zip, text.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap().into_inner()
+        };
+        let update = |id: &str, body: Vec<u8>, size: usize, sum: &[u8]| Update {
+            id: id.into(),
+            name: id.into(),
+            from: "1".into(),
+            remote: Remote {
+                repo: STOCK_REPO.into(),
+                id: Some(id.into()),
+                name: id.into(),
+                version: "2".into(),
+                description: String::new(),
+                tag: STOCK_TAG.into(),
+                file: format!("{id}-2.zip"),
+                asset: page(body, size),
+                sha256: Some(Sha256::digest(sum).iter().map(|b| format!("{b:02x}")).collect()),
+            },
+        };
+        let short = Duration::from_millis(300);
+        let run = |updates: Vec<Update>, errors: Vec<String>, silent: bool| {
+            let (send, steps) = channel();
+            if !(silent && updates.is_empty()) {
+                send.send(Step::List(Check { updates: updates.clone(), errors, ..Default::default() })).unwrap();
+            }
+            for u in updates.into_iter().filter(|_| !silent) {
+                let zip = get_zip(&mods, &u.remote);
+                send.send(Step::Mod(u, zip)).unwrap();
+            }
+            let (mut said, start) = (Vec::new(), Instant::now());
+            install_steps(&mods, &steps, short, short, |l| said.push(l));
+            assert!(start.elapsed() < Duration::from_secs(5));
+            said.join("\n")
+        };
+        let state = || {
+            let read = |f: &str| fs::read_to_string(mods.join(f)).unwrap();
+            let versions = ["netplay", "skip-strap"].map(|id| read_manifest(&mods.join(id)).unwrap().version.unwrap());
+            let on: Vec<bool> = Mods::open(&mods).unwrap().infos().iter().map(|m| m.enabled).collect();
+            (versions.join(" "), on, read("netplay/netplay.txt"))
+        };
+        let old = ("1 1".to_string(), vec![true, false], "name = Bob\n".to_string());
+
+        assert!(run(vec![], vec![], true).contains("no answer in time"));
+        assert!(run(vec![], vec!["can't reach it".into()], false).contains("can't reach it"));
+        assert!(run(vec![], vec![], false).contains("up to date"));
+        let good = zip("netplay");
+        assert!(run(vec![update("netplay", vec![], 1, b"")], vec![], true).contains("takes too long"));
+        // cut off, and not what the list says
+        assert!(run(vec![update("netplay", good[..100].to_vec(), good.len(), &good)], vec![], false).contains("stays at 1"));
+        assert!(run(vec![update("netplay", good.clone(), good.len(), b"other")], vec![], false).contains("checksum"));
+        assert_eq!(state(), old);
+        // one broken one doesn't stop the next, and off stays off
+        let strap = zip("skip-strap");
+        let said = run(vec![update("netplay", b"x".to_vec(), 1, &good), update("skip-strap", strap.clone(), strap.len(), &strap)], vec![], false);
+        assert!(said.contains("netplay stays at 1") && said.contains("updated skip-strap from 1 to 2"), "{said}");
+        assert!(run(vec![update("netplay", good.clone(), good.len(), &good)], vec![], false).contains("updated netplay"));
+        assert_eq!(state(), ("2 2".to_string(), old.1, old.2));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // what our build puts in the downloads
+    #[test]
+    fn what_we_ship_installs() {
+        let dir = std::env::temp_dir().join(format!("dreambound-ship-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (mods, shipped) = (dir.join("mods"), dir.join("stock-mods"));
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, text) in [("mod.toml", "id = \"netplay\"\nversion = \"2\"\n[code]\nlinux = \"x.so\"\n"), ("x.so", "2")] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut zip, text.as_bytes()).unwrap();
+        }
+        let zip = zip.finish().unwrap().into_inner();
+        let remote = |sum: Option<&[u8]>| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let asset = format!("http://{}/x.zip", listener.local_addr().unwrap());
+            let body = zip.clone();
+            std::thread::spawn(move || {
+                let (mut to, _) = listener.accept().unwrap();
+                let _ = std::io::Read::read(&mut to, &mut [0; 4096]);
+                let _ = std::io::Write::write_all(&mut to, format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes());
+                let _ = std::io::Write::write_all(&mut to, &body);
+            });
+            Remote {
+                repo: STOCK_REPO.into(),
+                id: Some("netplay".into()),
+                name: "Netplay".into(),
+                version: "2".into(),
+                description: "Play \"online\"!".into(),
+                tag: STOCK_TAG.into(),
+                file: "netplay-2.zip".into(),
+                asset,
+                sha256: sum.map(|s| Sha256::digest(s).iter().map(|b| format!("{b:02x}")).collect()),
+            }
+        };
+        // never half: no list without its mods
+        for (bad, why) in [(vec![], "no mods"), (vec![remote(None)], "no checksum"), (vec![remote(Some(b"other"))], "match its checksum")] {
+            let e = format!("{:#}", ship_mods(&shipped, bad).unwrap_err());
+            assert!(e.contains(why), "{e}");
+            assert!(!shipped.join("index.toml").exists() && !shipped.join("netplay-2.zip").exists());
+        }
+        ship_mods(&shipped, vec![remote(Some(&zip))]).unwrap();
+        install_shipped(&mods, &shipped).unwrap();
+        assert_eq!(fs::read_to_string(mods.join("netplay/x.so")).unwrap(), "2");
+        assert!(Mods::open(&mods).unwrap().infos()[0].enabled);
         let _ = fs::remove_dir_all(&dir);
     }
 
